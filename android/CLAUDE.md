@@ -121,3 +121,24 @@ install steps plainly and prefer doing things over telling him to.
 - Next: the six edge-case tests in `Charting App Test Scripts.docx` (use Clear visit between them), then
   Phase 3 (recording: foreground service with microphone type, VOICE_RECOGNITION source, as in Cardio Log).
 
+
+## Phase 3: recording (2026-12-09, written, not yet built; version 2.0-phase3)
+
+- Round 4 tested on all three sample visits: all pass (weight conflict shown as Check, Harold's spoken weight with
+  no record, Albuterol red with no redundant "Said", Spiriva kept). Committed as "Text dictation passed".
+- `speech/VisitRecorder.kt` (app-wide, `ChartingApp.recorder`): Record/Stop on the Dictate tab. Each pause becomes a
+  line passed to `engine.addLine(visitId, text, LineAudio)`. Modes, tried in order, dropping to the next if one fails
+  before hearing anything: ON_DEVICE (Android 13+: the app records 16 kHz mono itself, saves a WAV in
+  `filesDir/audio/visit_<id>_<stamp>.wav`, and feeds the same audio to the on-device recognizer through a pipe with
+  a segmented session), GOOGLE_AUDIO (same, default recognizer), GOOGLE_MIC (recognizer uses the mic itself, no
+  audio saved). Each spoken line stores `engine`, `audio_uri`, `start_ms`, `end_ms` (approximate: from the previous
+  line's end to the moment its text arrived). A recording with no lines is deleted. Clear visit deletes the files.
+- `speech/RecordingService.kt`: microphone foreground service plus wake lock (Cardio Log pattern) so recording
+  continues with the screen off or the phone closed. The notification names no patient.
+- Manifest: RECORD_AUDIO, FOREGROUND_SERVICE(_MICROPHONE), POST_NOTIFICATIONS, WAKE_LOCK, and a `<queries>` entry
+  for `android.speech.RecognitionService` (without it Android 11+ reports no recognizer).
+- Polish from round 4: Dictate tab banner "Charting all N lines…" then "Chart updated 10:58 PM" (from
+  `chart_draft.updated_at`); weight change line no longer repeats the record when the conflict warning shows;
+  referrals to other programs (social work, Meals on Wheels) list nothing under Needs.
+- Untested risks: whether this phone's recognizer accepts our audio (EXTRA_AUDIO_SOURCE) and segmented sessions;
+  how often lines split mid-thought; misheard drug names.

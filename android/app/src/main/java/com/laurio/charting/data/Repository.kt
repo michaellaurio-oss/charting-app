@@ -90,7 +90,9 @@ class Repository(private val helper: ChartingDb) {
     /** Everything the visit screen shows: the chart plus the dictated lines. */
     fun loadVisit(visitId: Long): VisitBundle? {
         val chart = loadChart(visitId) ?: return null
-        return VisitBundle(chart, segments(visitId))
+        val updated = db.rows("SELECT updated_at FROM chart_draft WHERE visit_id = ?", visitId) { it.str("updated_at") }
+            .firstOrNull()
+        return VisitBundle(chart, segments(visitId), updated)
     }
 
     fun loadChart(visitId: Long): ChartData? {
@@ -179,11 +181,13 @@ class Repository(private val helper: ChartingDb) {
     /** Dictated lines for a visit, oldest first. A signed seed visit shows its stored transcript instead. */
     fun segments(visitId: Long): List<SegmentView> {
         val segs = db.rows(
-            """SELECT s.seq, s.text, s.status, s.created_at FROM transcript_segment s
+            """SELECT s.seq, s.text, s.status, s.created_at, s.engine FROM transcript_segment s
                JOIN voice_note n ON n.voice_note_id = s.voice_note_id
                WHERE n.visit_id = ? ORDER BY s.seq""",
             visitId,
-        ) { SegmentView(it.int("seq"), it.str("text") ?: "", it.str("status") ?: "queued", it.str("created_at")) }
+        ) {
+            SegmentView(it.int("seq"), it.str("text") ?: "", it.str("status") ?: "queued", it.str("created_at"), it.str("engine"))
+        }
         if (segs.isNotEmpty()) return segs
         return db.rows(
             "SELECT transcript, recorded_at FROM voice_note WHERE visit_id = ? AND transcript IS NOT NULL ORDER BY voice_note_id",
@@ -192,8 +196,11 @@ class Repository(private val helper: ChartingDb) {
             .mapIndexed { i, pair -> SegmentView(i + 1, pair.first, "done", pair.second) }
     }
 
-    /** Adds a typed line to the visit's voice note (created on first use). Returns false if the visit is signed. */
-    fun addSegment(visitId: Long, text: String): Boolean {
+    /**
+     * Adds a line to the visit's voice note (created on first use): typed, or spoken with [audio] saying which
+     * speech engine heard it and where it sits in the saved recording. Returns false if the visit is signed.
+     */
+    fun addSegment(visitId: Long, text: String, audio: LineAudio? = null): Boolean {
         val d = db
         d.beginTransaction()
         try {
@@ -213,11 +220,22 @@ class Repository(private val helper: ChartingDb) {
                 noteId = d.rows("SELECT last_insert_rowid() AS id") { it.long("id") }.first()
             }
             d.execSQL(
-                """INSERT INTO transcript_segment (voice_note_id, seq, text, engine, status, created_at)
+                """INSERT INTO transcript_segment
+                     (voice_note_id, seq, text, engine, audio_uri, start_ms, end_ms, status, created_at)
                    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM transcript_segment WHERE voice_note_id = ?),
-                           ?, 'typed', 'queued', ?)""",
-                arrayOf<Any?>(noteId, noteId, text, now),
+                           ?, ?, ?, ?, ?, 'queued', ?)""",
+                arrayOf<Any?>(
+                    noteId, noteId, text, audio?.engine ?: "typed",
+                    audio?.audioPath, audio?.startMs, audio?.endMs, now,
+                ),
             )
+            if (audio?.audioPath != null) {
+                // The voice note points at the latest recording; each line keeps its own file and time range.
+                d.execSQL(
+                    "UPDATE voice_note SET audio_uri = ?, duration_sec = ? WHERE voice_note_id = ?",
+                    arrayOf<Any?>(audio.audioPath, audio.endMs?.let { it / 1000 }, noteId),
+                )
+            }
             d.execSQL(
                 """UPDATE voice_note SET extraction_status = 'pending',
                      transcript = (SELECT GROUP_CONCAT(text, char(10)) FROM
@@ -273,6 +291,16 @@ class Repository(private val helper: ChartingDb) {
         }
         db.execSQL(sql, args.toTypedArray())
     }
+
+    /** Every saved audio file of a visit, so Clear visit (and later, signing) can delete them. */
+    fun audioFiles(visitId: Long): List<String> =
+        db.rows(
+            """SELECT s.audio_uri AS uri FROM transcript_segment s
+               JOIN voice_note n ON n.voice_note_id = s.voice_note_id
+               WHERE n.visit_id = ? AND s.audio_uri IS NOT NULL
+               UNION SELECT audio_uri AS uri FROM voice_note WHERE visit_id = ? AND audio_uri IS NOT NULL""",
+            visitId, visitId,
+        ) { it.str("uri") }.filterNotNull()
 
     /**
      * Testing aid: removes a draft visit's dictation and AI chart so a script can be run again from scratch.

@@ -124,12 +124,22 @@ data class SegmentView(
     val text: String,
     val status: String,      // queued | working | done | failed
     val addedAt: String?,
+    val engine: String? = null,   // typed | on_device | cloud
+)
+
+/** Where a spoken line came from: the speech engine and, when the audio was saved, its slice of the recording. */
+data class LineAudio(
+    val engine: String,           // on_device | cloud (transcript_segment.engine)
+    val audioPath: String?,       // the visit's WAV file, or null when the phone couldn't save audio
+    val startMs: Long?,
+    val endMs: Long?,
 )
 
 /** Everything one visit screen shows. */
 data class VisitBundle(
     val chart: ChartData,
     val segments: List<SegmentView>,
+    val chartUpdatedAt: String? = null,   // when the AI last saved this visit's draft chart
 )
 
 /** What the AI needs to chart a visit. */

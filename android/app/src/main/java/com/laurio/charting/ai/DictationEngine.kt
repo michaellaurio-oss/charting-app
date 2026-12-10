@@ -1,5 +1,6 @@
 package com.laurio.charting.ai
 
+import com.laurio.charting.data.LineAudio
 import com.laurio.charting.data.Repository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,12 +42,12 @@ class DictationEngine(
     /** Technical details of the last failure, for the Details button (helps diagnose prompt problems). */
     fun errorDetails(visitId: Long): String? = errorDetails[visitId]
 
-    /** Adds a line and starts charting. Ignored for a signed visit. */
-    fun addLine(visitId: Long, text: String) {
+    /** Adds a line (typed, or spoken with [audio]) and starts charting. Ignored for a signed visit. */
+    fun addLine(visitId: Long, text: String, audio: LineAudio? = null) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         scope.launch {
-            if (repo.addSegment(visitId, clean)) {
+            if (repo.addSegment(visitId, clean, audio)) {
                 tick()
                 process(visitId)
             }
@@ -61,7 +62,9 @@ class DictationEngine(
             rerun.remove(visitId)
         }
         scope.launch {
+            val files = repo.audioFiles(visitId)
             if (repo.clearVisit(visitId)) {
+                files.forEach { runCatching { java.io.File(it).delete() } }
                 errors.remove(visitId)
                 errorDetails.remove(visitId)
                 tick()

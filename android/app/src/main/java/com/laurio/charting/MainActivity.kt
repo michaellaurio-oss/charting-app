@@ -40,6 +40,7 @@ private fun AppRoot(app: ChartingApp) {
             repo = app.repository,
             engine = app.engine,
             samples = app.samples,
+            recorder = app.recorder,
             visitId = visitId,
             onBack = { openVisitId = null },
         )

@@ -106,17 +106,19 @@ object DraftChart {
                 val lastText = "${Repository.num(lastWeight.lb)} lb on ${Repository.fmtDate(lastWeight.date)}"
                 val change = now?.let { it - lastWeight.lb }
                 flagWeight = change != null && change >= 2.0   // the 2 lb rule from the CHF teaching
-                val changeText = if (change != null) {
-                    String.format(Locale.US, "%+.1f lb since last visit (%s)", change, lastText)
-                } else {
-                    "Last charted: $lastText"
-                }
                 // The nurse said an earlier weight that doesn't match the record: one of them is wrong.
-                val conflictText = if (saidPrior != null && Math.abs(saidPrior - lastWeight.lb) >= 0.5) {
-                    conflict = true
-                    "You said the last weight was ${Repository.num(saidPrior)} lb, but the record shows $lastText. " +
+                conflict = saidPrior != null && Math.abs(saidPrior - lastWeight.lb) >= 0.5
+                val conflictText = if (conflict) {
+                    "You said the last weight was ${Repository.num(saidPrior!!)} lb, but the record shows $lastText. " +
                         "Check which is right."
                 } else null
+                // The conflict message already names the record, so the change line doesn't repeat it.
+                val changeText = when {
+                    change != null && conflict -> String.format(Locale.US, "%+.1f lb since last visit", change)
+                    change != null -> String.format(Locale.US, "%+.1f lb since last visit (%s)", change, lastText)
+                    conflict -> null
+                    else -> "Last charted: $lastText"
+                }
                 note = listOfNotNull(conflictText, note, changeText).joinToString(" · ")
             } else if (saidPrior != null) {
                 note = listOfNotNull(note, "Earlier weight as said: ${Repository.num(saidPrior)} lb (none on record)")

@@ -1,5 +1,11 @@
 package com.laurio.charting.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,9 +54,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -57,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -70,7 +81,10 @@ import com.laurio.charting.data.SampleScripts
 import com.laurio.charting.data.SegmentView
 import com.laurio.charting.data.SourceInfo
 import com.laurio.charting.data.VisitBundle
+import com.laurio.charting.speech.VisitRecorder
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -80,6 +94,7 @@ fun VisitScreen(
     repo: Repository,
     engine: DictationEngine,
     samples: SampleScripts,
+    recorder: VisitRecorder,
     visitId: Long,
     onBack: () -> Unit,
 ) {
@@ -154,7 +169,7 @@ fun VisitScreen(
                 }
             }
             when (selected) {
-                0 -> DictateTab(b, engine, samples, visitId, processing, busy)
+                0 -> DictateTab(b, engine, samples, recorder, visitId, processing)
                 1 -> ChartTab(c, busy, hasLines = b.segments.isNotEmpty(), failed = b.segments.any { it.status == "failed" }) { key ->
                     c.sources[key]?.let { openSource = key to it }
                 }
@@ -200,11 +215,38 @@ private fun DictateTab(
     b: VisitBundle,
     engine: DictationEngine,
     samples: SampleScripts,
+    recorder: VisitRecorder,
     visitId: Long,
     processing: Boolean,
-    busy: Boolean,
 ) {
     val c = b.chart
+    val rec by recorder.state.collectAsState()
+    val recordingHere = rec.active && rec.visitId == visitId
+    val recordingElsewhere = rec.active && rec.visitId != visitId
+    val context = LocalContext.current
+    var permissionNote by remember { mutableStateOf<String?>(null) }
+    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            permissionNote = null
+            recorder.start(visitId)
+        } else {
+            permissionNote = "Recording needs the microphone. Allow it in Settings > Apps > Home Visit Charting > " +
+                "Permissions > Microphone. Typing still works."
+        }
+    }
+    val startRecording = {
+        // The notification permission (Android 13+) lets the "Recording a visit" notice show; recording works without it.
+        val wanted = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val missing = wanted.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) recorder.start(visitId) else askPermission.launch(missing.toTypedArray())
+    }
     val error = engine.error(visitId)
     val stuck = !processing && error == null && b.segments.any { it.status != "done" }
     var text by rememberSaveable(visitId) { mutableStateOf("") }
@@ -254,6 +296,9 @@ private fun DictateTab(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             c.identity?.let { id -> item { IdentityBanner(id, c.header.name) } }
+            if (b.segments.isNotEmpty()) {
+                item { ChartStatus(processing, b.segments.size, b.chartUpdatedAt) }
+            }
             if (error != null) {
                 item {
                     Column {
@@ -294,14 +339,26 @@ private fun DictateTab(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Testing:", style = MaterialTheme.typography.labelMedium, color = Muted)
                         TextButton(onClick = { engine.retry(visitId) }, enabled = !processing) { Text("Re-chart") }
-                        TextButton(onClick = { confirmClear = true }, enabled = !processing) { Text("Clear visit") }
+                        TextButton(onClick = { confirmClear = true }, enabled = !processing && !recordingHere) {
+                            Text("Clear visit")
+                        }
                     }
                 }
+                MicPanel(
+                    rec = rec,
+                    here = recordingHere,
+                    elsewhere = recordingElsewhere,
+                    note = permissionNote ?: rec.message?.takeIf { rec.visitId == visitId },
+                    onStart = startRecording,
+                    onStop = { recorder.stop() },
+                )
+                // Typing (and the sample lines for testing) are hidden while recording, to keep the screen clear.
+                if (recordingHere) return@Column
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Say or type what you find. Tip: tap the mic on your keyboard.") },
+                    placeholder = { Text("Or type a line here.") },
                     minLines = 2,
                     maxLines = 5,
                 )
@@ -325,9 +382,6 @@ private fun DictateTab(
                         enabled = text.isNotBlank(),
                     ) { Text("Add to chart") }
                 }
-                if (processing) {
-                    Text("Charting…", style = MaterialTheme.typography.bodySmall, color = Muted)
-                }
             }
         }
     }
@@ -338,8 +392,8 @@ private fun EmptyDictation() {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
         Text("Start the visit by talking.", style = MaterialTheme.typography.titleMedium, color = Navy)
         Text(
-            "Tap the box below, then the microphone on your phone's keyboard. Say what you find as you go, " +
-                "then tap Add to chart. Each part fills the chart in a few seconds.",
+            "Tap Record and say what you find as you go. Each time you pause, what you said becomes a line and " +
+                "fills the chart in a few seconds. The phone can be closed or the screen off. Tap Stop when done.",
             color = Muted,
         )
         Text("Begin by verifying the patient's name, birth date and member number out loud.", color = Muted)
@@ -361,7 +415,8 @@ private fun SegmentCard(s: SegmentView) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "#${s.seq}" + (s.addedAt?.let { " · " + Repository.fmtTime(it) } ?: ""),
+                    "#${s.seq}" + (s.addedAt?.let { " · " + Repository.fmtTime(it) } ?: "") +
+                        (if (s.engine == "on_device" || s.engine == "cloud") " · spoken" else ""),
                     style = MaterialTheme.typography.labelMedium,
                     color = Muted,
                     modifier = Modifier.weight(1f),
@@ -370,6 +425,114 @@ private fun SegmentCard(s: SegmentView) {
             }
             Text(s.text, style = MaterialTheme.typography.bodyMedium)
         }
+    }
+}
+
+/** Tells the nurse when the chart is being rebuilt and when it last finished. */
+@Composable
+private fun ChartStatus(processing: Boolean, lines: Int, updatedAt: String?) {
+    if (processing) {
+        Row(
+            Modifier.fillMaxWidth().background(SourceBg, RoundedCornerShape(8.dp)).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Blue)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "Charting all $lines line" + (if (lines == 1) "" else "s") + "…",
+                color = Navy,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    } else if (updatedAt != null) {
+        Text(
+            "✓ Chart updated ${Repository.fmtTime(updatedAt)}",
+            color = OkGreen,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+/** Record / Stop, what's being heard right now, and how loud the microphone is. */
+@Composable
+private fun MicPanel(
+    rec: VisitRecorder.State,
+    here: Boolean,
+    elsewhere: Boolean,
+    note: String?,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(here) {
+        while (here) {
+            now = SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    val finishing = here && rec.phase == VisitRecorder.Phase.FINISHING
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = if (here) onStop else onStart,
+                enabled = !elsewhere && !finishing,
+                colors = ButtonDefaults.buttonColors(containerColor = if (here) AlertRed else Navy),
+            ) {
+                Text(
+                    when {
+                        finishing -> "Finishing…"
+                        here -> "■  Stop"
+                        else -> "●  Record"
+                    },
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                when {
+                    here -> {
+                        val secs = ((now - rec.startedAtMs) / 1000).coerceAtLeast(0)
+                        val status = when (rec.phase) {
+                            VisitRecorder.Phase.STARTING -> "Starting…"
+                            VisitRecorder.Phase.FINISHING -> "Adding the last words…"
+                            else -> "Listening"
+                        }
+                        Text(
+                            String.format(Locale.US, "%s · %d:%02d", status, secs / 60, secs % 60),
+                            color = AlertRed,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        rec.mode?.let { Text(it.label, color = Muted, style = MaterialTheme.typography.labelSmall) }
+                        Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0xFFE5E7EB), RoundedCornerShape(2.dp))) {
+                            Box(
+                                Modifier.fillMaxWidth(rec.level.coerceIn(0f, 1f)).height(4.dp)
+                                    .background(OkGreen, RoundedCornerShape(2.dp)),
+                            )
+                        }
+                    }
+                    elsewhere -> Text(
+                        "Another visit is being recorded. Stop it there first.",
+                        color = Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    else -> Text(
+                        "Tap Record and talk. Each pause adds a line.",
+                        color = Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+        if (here && rec.partial.isNotBlank()) {
+            Text(
+                "“${rec.partial}”",
+                fontStyle = FontStyle.Italic,
+                color = Navy,
+                modifier = Modifier.fillMaxWidth().background(SourceBg, RoundedCornerShape(6.dp)).padding(8.dp),
+            )
+        }
+        note?.let { Text(it, color = WarnAmber, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
