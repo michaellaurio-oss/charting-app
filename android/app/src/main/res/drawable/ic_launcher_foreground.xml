@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A clipboard with a white cross: chart + care. Drawn inside the 66dp safe zone of the 108dp canvas. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clipboard board -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,32h32a4,4 0 0 1 4,4v40a4,4 0 0 1 -4,4h-32a4,4 0 0 1 -4,-4v-40a4,4 0 0 1 4,-4z" />
+    <!-- Clip -->
+    <path
+        android:fillColor="#2E75B6"
+        android:pathData="M46,28h16a2,2 0 0 1 2,2v6h-20v-6a2,2 0 0 1 2,-2z" />
+    <!-- Cross -->
+    <path
+        android:fillColor="#1F4E79"
+        android:pathData="M51,46h6v8h8v6h-8v8h-6v-8h-8v-6h8z" />
+</vector>

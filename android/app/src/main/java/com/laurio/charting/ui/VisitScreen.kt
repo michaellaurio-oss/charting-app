@@ -1,0 +1,672 @@
+package com.laurio.charting.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.laurio.charting.ai.DictationEngine
+import com.laurio.charting.data.ChartData
+import com.laurio.charting.data.ChartField
+import com.laurio.charting.data.IdentityResult
+import com.laurio.charting.data.MedView
+import com.laurio.charting.data.Repository
+import com.laurio.charting.data.SampleScripts
+import com.laurio.charting.data.SegmentView
+import com.laurio.charting.data.SourceInfo
+import com.laurio.charting.data.VisitBundle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun VisitScreen(
+    repo: Repository,
+    engine: DictationEngine,
+    samples: SampleScripts,
+    visitId: Long,
+    onBack: () -> Unit,
+) {
+    // Reload whenever the dictation engine reports a change (new line, chart updated, error).
+    val tick by engine.changes.collectAsState()
+    val bundle by produceState<VisitBundle?>(initialValue = null, visitId, tick) {
+        value = withContext(Dispatchers.IO) { repo.loadVisit(visitId) }
+    }
+    // Signed visits open on the Chart tab; others on Dictate.
+    var tab by rememberSaveable(visitId) { mutableIntStateOf(-1) }
+    var openSource by remember { mutableStateOf<Pair<String, SourceInfo>?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    val c = bundle?.chart
+                    Column {
+                        Text(c?.header?.name ?: "Visit", fontWeight = FontWeight.SemiBold)
+                        if (c != null) {
+                            Text(
+                                "${Repository.fmtDate(c.visit.visitDate)} · ${c.visit.visitType}" +
+                                    (c.visit.visitNumber?.let { " #$it" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    bundle?.chart?.identity?.let { IdentityChip(it, Modifier.padding(end = 12.dp)) }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Navy,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White,
+                ),
+            )
+        },
+    ) { padding ->
+        val b = bundle
+        if (b == null) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            return@Scaffold
+        }
+        val c = b.chart
+        val selected = if (tab >= 0) tab else if (c.isDraft) 0 else 1
+        val processing = engine.isProcessing(visitId)
+        val busy = processing || b.segments.any { it.status != "done" }
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding(),
+        ) {
+            TabRow(selectedTabIndex = selected) {
+                val labels = listOf(
+                    "Dictate" + if (b.segments.isNotEmpty()) " (${b.segments.size})" else "",
+                    "Chart",
+                    "Physician" + if (c.recommendations.isNotEmpty()) " (${c.recommendations.size})" else "",
+                )
+                labels.forEachIndexed { i, label ->
+                    Tab(selected = selected == i, onClick = { tab = i }, text = { Text(label) })
+                }
+            }
+            when (selected) {
+                0 -> DictateTab(b, engine, samples, visitId, processing, busy)
+                1 -> ChartTab(c, busy, hasLines = b.segments.isNotEmpty()) { key ->
+                    c.sources[key]?.let { openSource = key to it }
+                }
+                else -> PhysicianTab(c)
+            }
+        }
+    }
+
+    openSource?.let { (key, src) ->
+        AlertDialog(
+            onDismissRequest = { openSource = null },
+            confirmButton = { TextButton(onClick = { openSource = null }) { Text("Close") } },
+            title = { Text("Source: " + com.laurio.charting.data.DraftChart.pretty(key)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("What was said", style = MaterialTheme.typography.labelMedium, color = Muted)
+                    Text(
+                        "“${src.said}”",
+                        fontStyle = FontStyle.Italic,
+                        modifier = Modifier.background(SourceBg, RoundedCornerShape(6.dp)).padding(10.dp),
+                    )
+                    val conf = src.confidence?.let { String.format(Locale.US, "%.0f%% confidence", it * 100) }
+                    Text(
+                        listOfNotNull(conf, src.review).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                    Text(
+                        "Audio playback of this clip arrives in Phase 4.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                }
+            },
+        )
+    }
+}
+
+// ---------------- Dictate tab ----------------
+
+@Composable
+private fun DictateTab(
+    b: VisitBundle,
+    engine: DictationEngine,
+    samples: SampleScripts,
+    visitId: Long,
+    processing: Boolean,
+    busy: Boolean,
+) {
+    val c = b.chart
+    val error = engine.error(visitId)
+    val stuck = !processing && error == null && b.segments.any { it.status != "done" }
+    var text by rememberSaveable(visitId) { mutableStateOf("") }
+
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            c.identity?.let { id -> item { IdentityBanner(id, c.header.name) } }
+            if (error != null) {
+                item { Notice(error, AlertRed, AlertRedBg, "Retry") { engine.retry(visitId) } }
+            } else if (stuck) {
+                item {
+                    Notice("Some lines aren't charted yet.", WarnAmber, WarnAmberBg, "Retry") { engine.retry(visitId) }
+                }
+            }
+            if (b.segments.isEmpty() && c.isDraft) {
+                item { EmptyDictation() }
+            }
+            items(b.segments.reversed(), key = { it.seq }) { s -> SegmentCard(s) }
+        }
+
+        if (!c.isDraft) {
+            Surface(color = OkGreenBg, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Signed. This visit note is locked.",
+                    color = OkGreen,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+            return@Column
+        }
+
+        // The dock: type or use the keyboard's mic, then Add to chart.
+        Surface(tonalElevation = 3.dp, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Say or type what you find. Tip: tap the mic on your keyboard.") },
+                    minLines = 2,
+                    maxLines = 5,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val script = samples.forPatient(c.visit.patientId)
+                    if (script.isNotEmpty()) {
+                        val nextIndex = script.indexOfFirst { line -> b.segments.none { it.text == line } }
+                        OutlinedButton(
+                            onClick = { if (nextIndex >= 0) text = script[nextIndex] },
+                            enabled = nextIndex >= 0,
+                        ) {
+                            Text(if (nextIndex >= 0) "Sample line ${nextIndex + 1}/${script.size}" else "Sample done")
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            engine.addLine(visitId, text)
+                            text = ""
+                        },
+                        enabled = text.isNotBlank(),
+                    ) { Text("Add to chart") }
+                }
+                if (processing) {
+                    Text("Charting…", style = MaterialTheme.typography.bodySmall, color = Muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyDictation() {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
+        Text("Start the visit by talking.", style = MaterialTheme.typography.titleMedium, color = Navy)
+        Text(
+            "Tap the box below, then the microphone on your phone's keyboard. Say what you find as you go, " +
+                "then tap Add to chart. Each part fills the chart in a few seconds.",
+            color = Muted,
+        )
+        Text("Begin by verifying the patient's name, birth date and member number out loud.", color = Muted)
+    }
+}
+
+@Composable
+private fun SegmentCard(s: SegmentView) {
+    val (label, fg, bg) = when (s.status) {
+        "done" -> Triple("Charted", OkGreen, OkGreenBg)
+        "failed" -> Triple("Not charted", AlertRed, AlertRedBg)
+        else -> Triple("Processing", Muted, Color(0xFFF1F2F4))
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "#${s.seq}" + (s.addedAt?.let { " · " + Repository.fmtTime(it) } ?: ""),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Muted,
+                    modifier = Modifier.weight(1f),
+                )
+                Pill(label, fg, bg)
+            }
+            Text(s.text, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun Notice(message: String, fg: Color, bg: Color, action: String, onAction: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(message, color = fg, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = onAction) { Text(action) }
+    }
+}
+
+// ---------------- Identity ----------------
+
+@Composable
+private fun IdentityChip(id: IdentityResult, modifier: Modifier = Modifier) {
+    val (label, fg, bg) = when (id.state) {
+        IdentityResult.State.OK -> Triple("ID verified", OkGreen, OkGreenBg)
+        IdentityResult.State.MISMATCH -> Triple("ID mismatch", AlertRed, AlertRedBg)
+        IdentityResult.State.PENDING -> Triple("Verify ID", WarnAmber, WarnAmberBg)
+    }
+    Pill(label, fg, bg, modifier)
+}
+
+@Composable
+private fun IdentityBanner(id: IdentityResult, patientName: String) {
+    val (fg, bg) = when (id.state) {
+        IdentityResult.State.OK -> OkGreen to OkGreenBg
+        IdentityResult.State.MISMATCH -> AlertRed to AlertRedBg
+        IdentityResult.State.PENDING -> WarnAmber to WarnAmberBg
+    }
+    Column(
+        Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        when (id.state) {
+            IdentityResult.State.OK -> {
+                Text("Identity verified", color = fg, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Name and birth date" + (if (id.memberMatched) " and member number" else "") +
+                        " match $patientName's record.",
+                    color = fg, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            IdentityResult.State.MISMATCH -> {
+                Text("Identity doesn't match this patient", color = fg, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Stop and confirm you're with the right person before charting. Signing is blocked.",
+                    color = fg, style = MaterialTheme.typography.bodySmall,
+                )
+                id.issues.forEach { Text("• $it", color = fg, style = MaterialTheme.typography.bodySmall) }
+            }
+            IdentityResult.State.PENDING -> {
+                Text("Verify identity", color = fg, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Say the patient's ${id.need.joinToString(" and ")} out loud, plus the member number.",
+                    color = fg, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Pill(label: String, fg: Color, bg: Color, modifier: Modifier = Modifier) {
+    Text(
+        label,
+        color = fg,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        modifier = modifier
+            .background(bg, RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+// ---------------- Chart tab ----------------
+
+@Composable
+private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, onSource: (String) -> Unit) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        c.identity?.let { id -> item { IdentityBanner(id, c.header.name) } }
+        item { PatientCard(c) }
+        if (c.isEmpty) {
+            item {
+                Text("Nothing charted yet. Values fill in here as the nurse dictates.", color = Muted)
+            }
+        } else if (c.sources.isNotEmpty()) {
+            item {
+                Text(
+                    "Values with a blue dot came from dictation. Tap one to see what was said." +
+                        if (c.isDraft) " Fields marked Check may have been misheard." else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+            }
+        }
+        section("Vitals", c.vitals, c, onSource)
+        section("Systems assessment", c.assessment, c, onSource)
+        if (c.scores.isNotEmpty()) section("Scored tools", c.scores, c, onSource)
+        c.wounds.forEach { w ->
+            item {
+                SectionCard(w.title) {
+                    w.fields.forEach { FieldRow(it, c, onSource) }
+                    w.previous?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Muted) }
+                }
+            }
+        }
+        item {
+            SectionCard("Medication review" + if (c.isDraft) " (${c.meds.size} reviewed)" else "") {
+                if (c.meds.isEmpty()) Text("Not reviewed yet.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+                c.meds.forEach { MedRow(it, c, onSource) }
+            }
+        }
+        if (c.teaching.isNotEmpty()) section("Teaching", c.teaching, c, onSource)
+        if (c.other.isNotEmpty()) section("Other", c.other, c, onSource)
+        if (c.coordination.isNotEmpty()) section("Care coordination", c.coordination, c, onSource)
+        if (c.corrections.isNotEmpty()) {
+            item {
+                SectionCard("Corrections (latest value kept)") {
+                    c.corrections.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+        }
+        if (c.isDraft) {
+            item { SignChecklist(c, busy, hasLines) }
+        }
+        c.signedAt?.let { s ->
+            item {
+                Text(
+                    "Signed ${Repository.fmtDate(s)} at ${Repository.fmtTime(s)}",
+                    color = OkGreen,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignChecklist(c: ChartData, busy: Boolean, hasLines: Boolean) {
+    val idOk = c.identity?.state == IdentityResult.State.OK
+    SectionCard("Review and sign") {
+        CheckLine(
+            ok = idOk,
+            warn = false,
+            text = when (c.identity?.state) {
+                IdentityResult.State.OK -> "Identity verified"
+                IdentityResult.State.MISMATCH -> "Identity mismatch: resolve before signing"
+                else -> "Identity not verified yet"
+            },
+        )
+        CheckLine(
+            ok = hasLines && !busy,
+            warn = true,
+            text = when {
+                !hasLines -> "Nothing dictated yet"
+                busy -> "Dictation still processing"
+                else -> "All dictation charted"
+            },
+        )
+        CheckLine(
+            ok = c.missingCore.isEmpty(),
+            warn = true,
+            text = if (c.missingCore.isEmpty()) "Core sections recorded" else "Not recorded: " + c.missingCore.joinToString(", "),
+        )
+        Button(onClick = {}, enabled = false, modifier = Modifier.padding(top = 4.dp)) { Text("Sign visit note") }
+        Text("Signing arrives in Phase 5.", style = MaterialTheme.typography.bodySmall, color = Muted)
+    }
+}
+
+@Composable
+private fun CheckLine(ok: Boolean, warn: Boolean, text: String) {
+    val (mark, color) = when {
+        ok -> "✓" to OkGreen
+        warn -> "!" to WarnAmber
+        else -> "✕" to AlertRed
+    }
+    Row(verticalAlignment = Alignment.Top) {
+        Text(mark, color = color, fontWeight = FontWeight.Bold, modifier = Modifier.width(22.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+private fun LazyListScope.section(
+    title: String,
+    fields: List<ChartField>,
+    c: ChartData,
+    onSource: (String) -> Unit,
+) {
+    item { SectionCard(title) { fields.forEach { FieldRow(it, c, onSource) } } }
+}
+
+@Composable
+private fun SectionCard(title: String, content: @Composable () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = Navy, fontWeight = FontWeight.SemiBold)
+            HorizontalDivider()
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PatientCard(c: ChartData) {
+    val h = c.header
+    SectionCard("Patient") {
+        Text(
+            "DOB ${h.dob} · MRN ${h.mrn}" + (h.memberId?.let { " · $it" } ?: ""),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        listOfNotNull(h.codeStatus, h.livingSituation, h.physician).takeIf { it.isNotEmpty() }?.let {
+            Text(it.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = Muted)
+        }
+        if (h.allergies.isNotEmpty()) {
+            Text(
+                "Allergies: " + h.allergies.joinToString(", "),
+                color = AlertRed,
+                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        } else {
+            Text("No known allergies", style = MaterialTheme.typography.bodyMedium, color = Muted)
+        }
+        h.diagnoses.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+@Composable
+private fun FieldRow(f: ChartField, c: ChartData, onSource: (String) -> Unit) {
+    val hasSource = f.sourceKey != null && c.sources.containsKey(f.sourceKey)
+    val rowModifier = if (hasSource) Modifier.clickable { onSource(f.sourceKey!!) } else Modifier
+    Row(rowModifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
+        Column(Modifier.width(130.dp)) {
+            Text(f.label, style = MaterialTheme.typography.bodyMedium, color = Muted)
+            if (f.uncertain && f.value != null) Pill("Check", WarnAmber, WarnAmberBg)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                f.value ?: "Not charted",
+                style = MaterialTheme.typography.bodyMedium,
+                color = when {
+                    f.value == null -> Color(0xFFB0B5BD)
+                    f.abnormal -> AlertRed
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                fontWeight = if (f.abnormal) FontWeight.SemiBold else FontWeight.Normal,
+            )
+            f.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Muted) }
+        }
+        if (hasSource) SourceDot()
+    }
+}
+
+@Composable
+private fun MedRow(m: MedView, c: ChartData, onSource: (String) -> Unit) {
+    val hasSource = m.sourceKey != null && c.sources.containsKey(m.sourceKey)
+    val rowModifier = if (hasSource) Modifier.clickable { onSource(m.sourceKey!!) } else Modifier
+    val (label, color) = when (m.status) {
+        "taking" -> "Taking" to OkGreen
+        "discrepancy" -> "Discrepancy" to AlertRed
+        "not_taking" -> "Not taking" to AlertRed
+        "partial" -> "Partial" to WarnAmber
+        "prn" -> "PRN" to Muted
+        null -> "Not reviewed" to Color(0xFFB0B5BD)
+        else -> (m.status ?: "").replace('_', ' ') to Muted
+    }
+    Row(rowModifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f)) {
+            Text(m.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            if (m.sig.isNotBlank()) Text(m.sig, style = MaterialTheme.typography.bodySmall, color = Muted)
+            m.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+        Text(label, color = color, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 8.dp))
+        if (hasSource) SourceDot()
+    }
+}
+
+@Composable
+private fun SourceDot() {
+    Box(
+        Modifier
+            .padding(start = 8.dp, top = 6.dp)
+            .size(8.dp)
+            .background(Blue, CircleShape),
+    )
+}
+
+// ---------------- Physician tab ----------------
+
+@Composable
+private fun PhysicianTab(c: ChartData) {
+    val physician = c.header.physician ?: "the physician"
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (c.recommendations.isEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("No recommendations yet.", style = MaterialTheme.typography.titleMedium, color = Navy)
+                    Text(
+                        "When the nurse says things like “we need to order oxygen” or “let's get you a bath aide,” " +
+                            "they show up here as requests for $physician's approval. Nothing is ordered until the physician approves.",
+                        color = Muted,
+                    )
+                }
+            }
+        } else {
+            item {
+                Text(
+                    "Requests for $physician's approval. Nothing is ordered until the physician approves.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+            }
+            items(c.recommendations) { r ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(r.item, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        r.details?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                        r.rationale?.let { Text("Why: $it", style = MaterialTheme.typography.bodySmall, color = Muted) }
+                        if (r.missing.isNotEmpty()) {
+                            Pill("Needs: " + r.missing.joinToString(", "), WarnAmber, WarnAmberBg)
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    "The message to $physician, Update & Copy and Share to Teams arrive in Phase 5.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+    }
+}

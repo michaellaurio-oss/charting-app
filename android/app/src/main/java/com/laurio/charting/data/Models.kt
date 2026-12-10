@@ -1,0 +1,136 @@
+package com.laurio.charting.data
+
+/** One row on the Today's visits screen. */
+data class VisitSummary(
+    val visitId: Long,
+    val patientId: Long,
+    val patientName: String,
+    val visitDate: String,
+    val scheduledTime: String?,
+    val visitType: String,
+    val visitNumber: Int?,
+    val status: String,
+    val primaryDx: String?,
+    val physician: String?,
+    val segmentCount: Int,
+)
+
+data class TodayData(
+    val today: String,
+    val todays: List<VisitSummary>,
+    val recentSigned: List<VisitSummary>,
+)
+
+/** Patient facts shown at the top of a visit. */
+data class PatientHeader(
+    val name: String,
+    val firstName: String,
+    val lastName: String,
+    val dobIso: String,
+    val dob: String,
+    val mrn: String,
+    val memberId: String?,
+    val codeStatus: String?,
+    val livingSituation: String?,
+    val physician: String?,
+    val allergies: List<String>,
+    val diagnoses: List<String>,
+)
+
+/** Where a charted value came from. */
+data class SourceInfo(
+    val said: String,
+    val confidence: Double?,
+    val review: String,
+)
+
+/** A labeled chart value. [sourceKey] links to [ChartData.sources] when the value came from dictation. */
+data class ChartField(
+    val label: String,
+    val value: String?,
+    val note: String? = null,
+    val abnormal: Boolean = false,
+    val sourceKey: String? = null,
+    /** The AI marked it as possibly misheard or ambiguous: shown with a "Check" tag. */
+    val uncertain: Boolean = false,
+)
+
+data class WoundView(
+    val title: String,
+    val fields: List<ChartField>,
+    val previous: String?,
+)
+
+data class MedView(
+    val name: String,
+    val sig: String,
+    val status: String?,
+    val note: String?,
+    val sourceKey: String?,
+)
+
+/** A recommendation the nurse dictated: a proposal needing physician approval, never an order. */
+data class Recommendation(
+    val item: String,
+    val details: String?,
+    val rationale: String?,
+    val missing: List<String>,
+)
+
+/** Result of the on-phone identity check (ported from version 1's identityStatus). */
+data class IdentityResult(
+    val state: State,
+    val issues: List<String> = emptyList(),
+    val need: List<String> = emptyList(),
+    val memberMatched: Boolean = false,
+) {
+    enum class State { OK, MISMATCH, PENDING }
+}
+
+data class ChartData(
+    val visit: VisitSummary,
+    val header: PatientHeader,
+    val signedAt: String?,
+    /** True for a visit not signed yet: the chart comes from the AI draft of this visit's dictation. */
+    val isDraft: Boolean,
+    val vitals: List<ChartField>,
+    val assessment: List<ChartField>,
+    val scores: List<ChartField>,
+    val wounds: List<WoundView>,
+    val meds: List<MedView>,
+    val teaching: List<ChartField>,
+    val other: List<ChartField>,
+    val coordination: List<ChartField>,
+    val corrections: List<String>,
+    val recommendations: List<Recommendation>,
+    val identity: IdentityResult?,
+    /** Core items not recorded yet (sign checklist). */
+    val missingCore: List<String>,
+    val sources: Map<String, SourceInfo>,
+) {
+    val isEmpty: Boolean
+        get() = vitals.all { it.value == null } && assessment.all { it.value == null } &&
+            wounds.isEmpty() && meds.none { it.status != null }
+}
+
+/** One dictated line on the Dictate tab. */
+data class SegmentView(
+    val seq: Int,
+    val text: String,
+    val status: String,      // queued | working | done | failed
+    val addedAt: String?,
+)
+
+/** Everything one visit screen shows. */
+data class VisitBundle(
+    val chart: ChartData,
+    val segments: List<SegmentView>,
+)
+
+/** What the AI needs to chart a visit. */
+data class ExtractionInput(
+    val visitId: Long,
+    val segmentIds: List<Long>,
+    val lines: List<String>,
+    val medsOnFile: List<String>,
+)
