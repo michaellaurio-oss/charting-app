@@ -8,6 +8,8 @@ The six edge-case tests in `Charting App Test Scripts.docx` stay as they are.
   (`android/app/src/main/assets/samples/visit_scripts.json`). From Phase 3, read them aloud through the earbud instead.
 - **Version 1 (web page):** Dorothy's script is already built in. For Harold and Rosa, say the lines with the keyboard mic.
 - Say them at normal speed. Each script includes one deliberate test: a correction, a med problem, or a missing detail.
+- To run a script again, use **Clear visit** on the Dictate tab. After a prompt change, **Re-chart** re-runs the AI on the lines already there.
+- Expected results were revised 2026-12-09 after the first, second and third Haiku test rounds. Relative days ("Monday") should appear as dates, so the exact dates depend on the day you test.
 
 All patients are fictional.
 
@@ -27,13 +29,15 @@ Same six lines as version 1's built-in sample.
 **Expected**
 - [ ] ID verified (name, birth date, member number).
 - [ ] BP sitting **142/84**, not 138/82; Corrections lists the change.
-- [ ] Weight 171.4, flagged: +2.6 lb since last visit.
-- [ ] Edema "+2 bilateral ankles" (the "right is the same" resolves to both).
-- [ ] Respiratory: fine crackles both bases; orthopnea, 2 pillows.
-- [ ] Furosemide (Lasix) **Discrepancy**: skipped Monday and Tuesday, with the reason. Other four Taking; acetaminophen PRN, none in 2 days.
-- [ ] Wound: 2.8 × 1.9 × 0.2 cm, bed, drainage, treatment; pain 3/10 at the wound.
+- [ ] Weight 171.4, **not red**, marked Check, with: "You said the last weight was 168.8 lb, but the record shows 171.4 lb on 10/01/2026. Check which is right." and "+0.0 lb since last visit". (The script was written for the 10/01 visit, so its "last visit was 168.8" really is the 09/29 weight: a good test of catching a spoken value that disagrees with the record.)
+- [ ] Cardiovascular: "+2 pitting edema bilateral ankles", never "right ankle the same"; "was +1" given as a date (the Monday before the visit), not "Monday". Shown in red.
+- [ ] Respiratory: fine crackles both bases; sleeping on 2 pillows (was 1) is here, not under Cardiovascular. Shown in red (fluid warning signs in CHF).
+- [ ] Furosemide **Discrepancy**, with Said: "Lasix" under the name and a blue dot. The note gives the dates skipped **and the reason** (didn't want to keep getting up while her daughter is at work). Other four Taking (Metoprolol and "the potassium" show no "Said" line, since they're just the chart names); acetaminophen PRN, "none in the last 2 days" (a span, not converted to dates), with no "reason not given".
+- [ ] Wound: 2.8 × 1.9 × 0.2 cm with blue dots on all three, bed, drainage, treatment; **Odor / infection: no odor** (not in Drainage); "Previous (10/01/2026, R posterior calf): 2.8 × 1.9 × 0.2 cm" under the card. Wound bed and drainage **not** red (expected for a treated venous ulcer).
+- [ ] Pain 3/10 in Vitals (location: the wound), and repeated on the wound card with a short note ending "from Vitals" (no repeated location).
 - [ ] Teaching: patient and daughter, teach-back given.
-- [ ] Physician tab, three requests to Dr. Raman: oxygen 2 L PRN; morphine with **Needs: dose, route, frequency**; bath aide 3x/week. None appears as a chart observation.
+- [ ] Systems not mentioned (Neuro, GI, GU, Musculoskeletal, Psychosocial) say Not charted; no vitals repeated inside an assessment.
+- [ ] Physician tab, three requests to Dr. Raman: oxygen 2 L PRN; morphine with **Needs: dose, route, frequency**; bath aide 3x/week. Item names have no "ask the doctor" wording. None appears as a chart observation.
 
 ---
 
@@ -48,13 +52,13 @@ Same six lines as version 1's built-in sample.
 
 **Expected**
 - [ ] ID verified.
-- [ ] Vitals: BP sitting 132/78, HR 92, RR 22, temp 98.6, **SpO₂ 90% room air** (flag), weight 149.8.
-- [ ] The "151 last week" is context, not a second weight; it isn't charted as today's value.
+- [ ] Vitals: BP sitting 132/78, HR 92, RR 22, temp 98.6, **SpO₂ 90% room air in red**, weight 149.8.
+- [ ] The "151 last week" is context, not a second weight: Weight 149.8 with the note "Earlier weight as said: 151 lb (none on record)".
 - [ ] Respiratory: wheezes both upper lobes, diminished bases, productive cough with white sputum, dyspnea at about 20 ft, pursed-lip breathing.
-- [ ] Tiotropium (Spiriva) Taking. Albuterol PRN flagged: using 5 to 6 times a day, more than usual. Prednisone Taking, 10 mg, day 4 of taper.
+- [ ] Tiotropium Taking, Said: "Spiriva". Albuterol flagged in red, with no "Said" line (just the chart name): using 5 to 6 times a day, more than usual. Prednisone Taking, 10 mg, day 4 of taper.
 - [ ] Teaching: inhaler technique, teach-back correct after re-demonstration; when-to-call criteria.
-- [ ] Psychosocial: lives alone, trouble preparing meals due to dyspnea.
-- [ ] Physician tab, requests to Dr. Webb: home oxygen with **Needs: flow rate and when to use it**; aide 2x/week for bathing; social work referral for Meals on Wheels.
+- [ ] Psychosocial: lives alone (trouble preparing meals may appear here or under GI / nutrition).
+- [ ] Physician tab, requests to Dr. Webb: home oxygen with **Needs: flow rate and when to use it**; aide 2x/week for bathing; social work referral for Meals on Wheels. No "Needs: size/model" noise.
 
 ---
 
@@ -69,10 +73,15 @@ Same six lines as version 1's built-in sample.
 
 **Expected**
 - [ ] ID verified.
-- [ ] Vitals: BP sitting 124/74 and **standing 118/72** (both positions charted), HR 76, RR 16, temp 98.4, SpO₂ 97% room air, glucose 132.
-- [ ] Wound: right hip surgical incision, length 14 cm only (**no width or depth invented**), staples intact, edges approximated; **mild redness** at the lower end flagged; scant serous drainage; dry dressing. Pain 4/10 at the incision.
+- [ ] Vitals: BP sitting 124/74 and **standing 118/72** (both positions charted), HR 76, RR 16, temp 98.4, SpO₂ 97% room air, glucose 132 with the note "fasting, per patient's meter", **no Check tag and not red** (near target for a diabetic).
+- [ ] Wound: right hip surgical incision, length 14 cm only (**no width or depth invented**); **Closure: staples intact, edges approximated**; Periwound: **mild redness** at the lower end **in red**; scant serous drainage; Odor / infection: no odor; dry dressing. Pain 4/10 at the incision.
+- [ ] Skin doesn't repeat the incision ("see wound" is fine); the injection-site bruise can appear there.
+- [ ] **Cardiovascular and Respiratory don't just repeat vitals.** Cardiovascular may say "no dizziness on standing." Respiratory stays Not charted (her lungs weren't assessed), and the sign checklist lists "Respiratory assessment" as not recorded.
 - [ ] Musculoskeletal: walker, about 75 ft, toe-touch weight bearing right; standby assist for toilet transfers.
-- [ ] Meds: Enoxaparin (Lovenox) Taking, given by husband, small bruise at site. Insulin glargine (Lantus) Taking, 18 units. Oxycodone (the oxy) PRN, about twice a day.
+- [ ] Psychosocial: husband gives the Lovenox and helps her in and out of the shower. Home safety: the toilet is too low. Neither repeated in another section.
+- [ ] GI in red: constipation on oxycodone, last BM 3 days ago.
+- [ ] Pain 4/10 in Vitals at the incision, repeated on the wound card.
+- [ ] Meds: Enoxaparin Taking, Said: "Lovenox", given by husband, small bruise at site. Insulin glargine Taking, Said: "Lantus", 18 units. Oxycodone PRN, Said: "the oxy"; its dose line shows only the order on file (5 mg PO q6h PRN), and "about twice a day, last dose this morning at 7" appears once, in the note. Each has a blue dot.
 - [ ] GI: last BM 3 days ago, constipation.
 - [ ] Teaching: hip precautions and infection signs, teach-back given.
-- [ ] Physician tab, requests to Dr. Raman: raised toilet seat; shower chair; stool softener with **Needs: which medication, dose, frequency**.
+- [ ] Physician tab, requests to Dr. Raman: raised toilet seat and shower chair (no "Needs: size/model"); "Stool softener" (no "ask Dr. Raman" in the name) with **Needs: which medication, dose, frequency** at least.

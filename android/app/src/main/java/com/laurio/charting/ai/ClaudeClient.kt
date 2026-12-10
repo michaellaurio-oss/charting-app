@@ -18,13 +18,20 @@ class ClaudeClient(
     private val apiKey: String = BuildConfig.CLAUDE_API_KEY,
     val model: String = BuildConfig.CLAUDE_MODEL,
 ) {
-    /** An error with wording meant for the nurse. */
-    class ApiException(val userMessage: String, cause: Throwable? = null) : Exception(userMessage, cause)
+    /** An error with wording meant for the nurse, plus optional technical [details] for the Details button. */
+    class ApiException(
+        val userMessage: String,
+        cause: Throwable? = null,
+        val details: String? = null,
+    ) : Exception(userMessage, cause)
+
+    /** The reply text plus why the model stopped ("end_turn", or "max_tokens" if it was cut off). */
+    data class Reply(val text: String, val stopReason: String?, val outputTokens: Int?)
 
     val hasKey: Boolean get() = apiKey.isNotBlank()
 
-    /** Sends one prompt and returns the reply text. Blocking: call from a background thread. */
-    fun complete(prompt: String, maxTokens: Int = 4096): String {
+    /** Sends one prompt and returns the reply. Blocking: call from a background thread. */
+    fun complete(prompt: String, maxTokens: Int = 8192): Reply {
         if (!hasKey) {
             throw ApiException(
                 "Charting needs a Claude API key. On the PC, add claude.apiKey=... to " +
@@ -50,21 +57,24 @@ class ClaudeClient(
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (code !in 200..299) throw ApiException(messageFor(code, text))
+            if (code !in 200..299) throw ApiException(messageFor(code, text), details = "HTTP $code: ${text.take(500)}")
 
-            val content = JSONObject(text).getJSONArray("content")
+            val response = JSONObject(text)
+            val content = response.getJSONArray("content")
             val sb = StringBuilder()
             for (i in 0 until content.length()) {
                 val block = content.getJSONObject(i)
                 if (block.optString("type") == "text") sb.append(block.optString("text"))
             }
-            return sb.toString()
+            val stop = if (response.isNull("stop_reason")) null else response.optString("stop_reason")
+            val outTokens = response.optJSONObject("usage")?.optInt("output_tokens")
+            return Reply(sb.toString(), stop, outTokens)
         } catch (e: ApiException) {
             throw e
         } catch (e: IOException) {
-            throw ApiException("No connection. Check signal or Wi-Fi, then tap Retry.", e)
+            throw ApiException("No connection. Check signal or Wi-Fi, then tap Retry.", e, details = e.toString())
         } catch (e: Exception) {
-            throw ApiException("The chart couldn't be updated. Tap Retry.", e)
+            throw ApiException("The chart couldn't be updated. Tap Retry.", e, details = e.toString())
         } finally {
             conn.disconnect()
         }

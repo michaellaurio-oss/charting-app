@@ -18,6 +18,8 @@ data class VisitSummary(
 data class TodayData(
     val today: String,
     val todays: List<VisitSummary>,
+    /** Unsigned visits from before today that have dictation, so unfinished work never disappears. */
+    val unsignedEarlier: List<VisitSummary>,
     val recentSigned: List<VisitSummary>,
 )
 
@@ -67,6 +69,9 @@ data class MedView(
     val status: String?,
     val note: String?,
     val sourceKey: String?,
+    /** The name the nurse actually said when it differs from the chart name (Lasix, the oxy). */
+    val saidAs: String? = null,
+    val abnormal: Boolean = false,
 )
 
 /** A recommendation the nurse dictated: a proposal needing physician approval, never an order. */
@@ -133,4 +138,8 @@ data class ExtractionInput(
     val segmentIds: List<Long>,
     val lines: List<String>,
     val medsOnFile: List<String>,
+    /** Lets the AI judge "out of range" for this patient (e.g. diabetic glucose targets). */
+    val diagnoses: List<String>,
+    /** The visit's own date, so "Monday" is counted back from the visit day, not the day of a later Re-chart. */
+    val visitDate: String,
 )

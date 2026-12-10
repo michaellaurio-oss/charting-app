@@ -16,11 +16,17 @@ class Repository(private val helper: ChartingDb) {
         val date = today.toString()
         ensureTodaysVisits(date)
         val todays = visitSummaries("WHERE v.visit_date = ? ORDER BY p.preferred_visit_time, p.last_name", date)
+        val unsigned = visitSummaries(
+            """WHERE v.status <> 'signed' AND v.visit_date < ?
+                 AND EXISTS (SELECT 1 FROM voice_note n WHERE n.visit_id = v.visit_id)
+               ORDER BY v.visit_date DESC, p.preferred_visit_time""",
+            date,
+        )
         val recent = visitSummaries(
             "WHERE v.status = 'signed' AND v.visit_date < ? ORDER BY v.visit_date DESC, v.visit_id DESC LIMIT 10",
             date,
         )
-        return TodayData(date, todays, recent)
+        return TodayData(date, todays, unsigned, recent)
     }
 
     /** Prototype stand-in for a schedule: every active episode gets one draft visit per day. */
@@ -129,9 +135,24 @@ class Repository(private val helper: ChartingDb) {
                WHERE e.patient_id = ? AND vs.vital_type = 'weight' AND v.status = 'signed' AND v.visit_date < ?
                ORDER BY v.visit_date DESC, vs.vital_id DESC LIMIT 1""",
             visit.patientId, visit.visitDate,
-        ) { "${num(it.dbl("value_num"))} lb on ${fmtDate(it.str("visit_date"))}" }.firstOrNull()
+        ) { DraftChart.LastWeight(it.dbl("value_num"), it.str("visit_date") ?: "") }.firstOrNull()
 
-        val p = DraftChart.parts(json, lastWeight)
+        // Last signed measurement of this patient's wound(s), so healing can be compared visit to visit.
+        val previousWound = db.rows(
+            """SELECT w.location, wa.length_cm, wa.width_cm, wa.depth_cm, v.visit_date
+               FROM wound_assessment wa
+               JOIN wound w ON w.wound_id = wa.wound_id
+               JOIN visit v ON v.visit_id = wa.visit_id
+               WHERE w.patient_id = ? AND v.status = 'signed' AND v.visit_date < ?
+               ORDER BY v.visit_date DESC, wa.wound_assessment_id DESC LIMIT 1""",
+            visit.patientId, visit.visitDate,
+        ) { c ->
+            val dims = listOfNotNull(c.dblOrNull("length_cm"), c.dblOrNull("width_cm"), c.dblOrNull("depth_cm"))
+            "Previous (${fmtDate(c.str("visit_date"))}, ${c.str("location")}): " +
+                dims.joinToString(" × ") { num(it) } + " cm"
+        }.firstOrNull()
+
+        val p = DraftChart.parts(json, lastWeight, previousWound)
         return ChartData(
             visit = visit,
             header = header,
@@ -226,7 +247,16 @@ class Repository(private val helper: ChartingDb) {
                WHERE v.visit_id = ? AND m.end_date IS NULL ORDER BY m.is_prn, m.medication_id""",
             visitId,
         ) { listOfNotNull(it.str("name"), it.str("dose"), it.str("route"), it.str("frequency")).joinToString(" ") }
-        return ExtractionInput(visitId, rows.map { it.first }, rows.map { it.second }, meds)
+        val dx = db.rows(
+            """SELECT d.description FROM diagnosis d
+               JOIN episode e ON e.patient_id = d.patient_id
+               JOIN visit v ON v.episode_id = e.episode_id
+               WHERE v.visit_id = ? ORDER BY d.is_primary DESC, d.diagnosis_id""",
+            visitId,
+        ) { it.str("description") ?: "" }.filter { it.isNotBlank() }
+        val visitDate = db.rows("SELECT visit_date FROM visit WHERE visit_id = ?", visitId) { it.str("visit_date") }
+            .firstOrNull() ?: java.time.LocalDate.now().toString()
+        return ExtractionInput(visitId, rows.map { it.first }, rows.map { it.second }, meds, dx, visitDate)
     }
 
     /** Sets the status of these lines. With [unlessStatus], lines already in that status are left alone. */
@@ -242,6 +272,30 @@ class Repository(private val helper: ChartingDb) {
             args.add(unlessStatus)
         }
         db.execSQL(sql, args.toTypedArray())
+    }
+
+    /**
+     * Testing aid: removes a draft visit's dictation and AI chart so a script can be run again from scratch.
+     * Refuses a signed visit. Returns true if cleared.
+     */
+    fun clearVisit(visitId: Long): Boolean {
+        val d = db
+        d.beginTransaction()
+        try {
+            val status = d.rows("SELECT status FROM visit WHERE visit_id = ?", visitId) { it.str("status") }.firstOrNull()
+            if (status == null || status == "signed") return false
+            val notes = "(SELECT voice_note_id FROM voice_note WHERE visit_id = ?)"
+            val segs = "(SELECT segment_id FROM transcript_segment WHERE voice_note_id IN $notes)"
+            d.execSQL("DELETE FROM extracted_field WHERE voice_note_id IN $notes", arrayOf<Any?>(visitId))
+            d.execSQL("DELETE FROM audio_retention_log WHERE segment_id IN $segs", arrayOf<Any?>(visitId))
+            d.execSQL("DELETE FROM transcript_segment WHERE voice_note_id IN $notes", arrayOf<Any?>(visitId))
+            d.execSQL("DELETE FROM voice_note WHERE visit_id = ?", arrayOf<Any?>(visitId))
+            d.execSQL("DELETE FROM chart_draft WHERE visit_id = ?", arrayOf<Any?>(visitId))
+            d.setTransactionSuccessful()
+            return true
+        } finally {
+            d.endTransaction()
+        }
     }
 
     /** Saves the AI's latest chart for the visit, replacing the previous one. */

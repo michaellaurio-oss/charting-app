@@ -82,13 +82,17 @@ fun TodayScreen(repo: Repository, onOpenVisit: (Long) -> Unit) {
             if (d.todays.isEmpty()) item { Text("No visits scheduled today.", color = Muted) }
             items(d.todays, key = { it.visitId }) { v -> VisitCard(v, showDate = false) { onOpenVisit(v.visitId) } }
 
+            if (d.unsignedEarlier.isNotEmpty()) {
+                item { SectionLabel("Unsigned from earlier days", Modifier.padding(top = 8.dp)) }
+                items(d.unsignedEarlier, key = { "u${it.visitId}" }) { v -> VisitCard(v, showDate = true) { onOpenVisit(v.visitId) } }
+            }
             if (d.recentSigned.isNotEmpty()) {
                 item { SectionLabel("Recent signed visits", Modifier.padding(top = 8.dp)) }
                 items(d.recentSigned, key = { "r${it.visitId}" }) { v -> VisitCard(v, showDate = true) { onOpenVisit(v.visitId) } }
             }
             item {
                 Text(
-                    "Prototype, version 2 (phase 2). Fictional patients only.",
+                    "Prototype, version 2 (phase 2.3). Fictional patients only.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                     modifier = Modifier.padding(top = 12.dp),

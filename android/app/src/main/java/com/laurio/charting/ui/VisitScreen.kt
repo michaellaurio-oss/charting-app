@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -153,7 +155,7 @@ fun VisitScreen(
             }
             when (selected) {
                 0 -> DictateTab(b, engine, samples, visitId, processing, busy)
-                1 -> ChartTab(c, busy, hasLines = b.segments.isNotEmpty()) { key ->
+                1 -> ChartTab(c, busy, hasLines = b.segments.isNotEmpty(), failed = b.segments.any { it.status == "failed" }) { key ->
                     c.sources[key]?.let { openSource = key to it }
                 }
                 else -> PhysicianTab(c)
@@ -206,6 +208,44 @@ private fun DictateTab(
     val error = engine.error(visitId)
     val stuck = !processing && error == null && b.segments.any { it.status != "done" }
     var text by rememberSaveable(visitId) { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf<String?>(null) }
+
+    showDetails?.let { d ->
+        AlertDialog(
+            onDismissRequest = { showDetails = null },
+            title = { Text("What went wrong") },
+            text = {
+                Text(
+                    d,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = { TextButton(onClick = { showDetails = null }) { Text("Close") } },
+        )
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear this visit?") },
+            text = {
+                Text(
+                    "Removes all ${b.segments.size} dictated lines and the chart built from them, so you can run a " +
+                        "script again from the start. This can't be undone. For testing; signed visits can't be cleared."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    text = ""
+                    engine.clearVisit(visitId)
+                }) { Text("Clear visit", color = AlertRed) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
 
     Column(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -215,7 +255,14 @@ private fun DictateTab(
         ) {
             c.identity?.let { id -> item { IdentityBanner(id, c.header.name) } }
             if (error != null) {
-                item { Notice(error, AlertRed, AlertRedBg, "Retry") { engine.retry(visitId) } }
+                item {
+                    Column {
+                        Notice(error, AlertRed, AlertRedBg, "Retry") { engine.retry(visitId) }
+                        engine.errorDetails(visitId)?.let { d ->
+                            TextButton(onClick = { showDetails = d }) { Text("Details") }
+                        }
+                    }
+                }
             } else if (stuck) {
                 item {
                     Notice("Some lines aren't charted yet.", WarnAmber, WarnAmberBg, "Retry") { engine.retry(visitId) }
@@ -242,6 +289,14 @@ private fun DictateTab(
         // The dock: type or use the keyboard's mic, then Add to chart.
         Surface(tonalElevation = 3.dp, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (b.segments.isNotEmpty()) {
+                    // Testing aids: re-run the AI on the same lines (after a prompt change), or start over.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Testing:", style = MaterialTheme.typography.labelMedium, color = Muted)
+                        TextButton(onClick = { engine.retry(visitId) }, enabled = !processing) { Text("Re-chart") }
+                        TextButton(onClick = { confirmClear = true }, enabled = !processing) { Text("Clear visit") }
+                    }
+                }
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -396,7 +451,7 @@ private fun Pill(label: String, fg: Color, bg: Color, modifier: Modifier = Modif
 // ---------------- Chart tab ----------------
 
 @Composable
-private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, onSource: (String) -> Unit) {
+private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, failed: Boolean, onSource: (String) -> Unit) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -412,7 +467,7 @@ private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, onSource: (
             item {
                 Text(
                     "Values with a blue dot came from dictation. Tap one to see what was said." +
-                        if (c.isDraft) " Fields marked Check may have been misheard." else "",
+                        if (c.isDraft) " Check means possibly misheard or not found in the dictation. Red means outside normal limits or concerning." else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                 )
@@ -446,7 +501,7 @@ private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, onSource: (
             }
         }
         if (c.isDraft) {
-            item { SignChecklist(c, busy, hasLines) }
+            item { SignChecklist(c, busy, hasLines, failed) }
         }
         c.signedAt?.let { s ->
             item {
@@ -461,7 +516,7 @@ private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, onSource: (
 }
 
 @Composable
-private fun SignChecklist(c: ChartData, busy: Boolean, hasLines: Boolean) {
+private fun SignChecklist(c: ChartData, busy: Boolean, hasLines: Boolean, failed: Boolean) {
     val idOk = c.identity?.state == IdentityResult.State.OK
     SectionCard("Review and sign") {
         CheckLine(
@@ -478,6 +533,7 @@ private fun SignChecklist(c: ChartData, busy: Boolean, hasLines: Boolean) {
             warn = true,
             text = when {
                 !hasLines -> "Nothing dictated yet"
+                failed -> "Some lines not charted: tap Retry on the Dictate tab"
                 busy -> "Dictation still processing"
                 else -> "All dictation charted"
             },
@@ -595,7 +651,15 @@ private fun MedRow(m: MedView, c: ChartData, onSource: (String) -> Unit) {
     }
     Row(rowModifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f)) {
-            Text(m.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                m.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (m.abnormal) AlertRed else MaterialTheme.colorScheme.onSurface,
+            )
+            m.saidAs?.let {
+                Text("Said: “$it”", style = MaterialTheme.typography.bodySmall, color = Blue)
+            }
             if (m.sig.isNotBlank()) Text(m.sig, style = MaterialTheme.typography.bodySmall, color = Muted)
             m.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
@@ -25,6 +26,9 @@ class DictationEngine(
     private val running: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private val rerun: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private val errors = ConcurrentHashMap<Long, String>()
+    private val errorDetails = ConcurrentHashMap<Long, String>()
+    /** Bumped by Clear visit, so a charting pass that started before the clear can't save its result afterwards. */
+    private val generation = ConcurrentHashMap<Long, Int>()
 
     private val _changes = MutableStateFlow(0L)
     /** Ticks whenever a visit's lines or chart change. */
@@ -34,6 +38,8 @@ class DictationEngine(
 
     fun isProcessing(visitId: Long): Boolean = visitId in running
     fun error(visitId: Long): String? = errors[visitId]
+    /** Technical details of the last failure, for the Details button (helps diagnose prompt problems). */
+    fun errorDetails(visitId: Long): String? = errorDetails[visitId]
 
     /** Adds a line and starts charting. Ignored for a signed visit. */
     fun addLine(visitId: Long, text: String) {
@@ -47,6 +53,23 @@ class DictationEngine(
         }
     }
 
+    /** Clears a draft visit's dictation and chart (testing aid). Not while charting is running. */
+    fun clearVisit(visitId: Long) {
+        synchronized(this) {
+            if (visitId in running) return
+            generation.merge(visitId, 1) { a, b -> a + b }
+            rerun.remove(visitId)
+        }
+        scope.launch {
+            if (repo.clearVisit(visitId)) {
+                errors.remove(visitId)
+                errorDetails.remove(visitId)
+                tick()
+            }
+        }
+    }
+
+    /** Runs charting again on the lines already dictated, e.g. after the prompt changes. Also used for Retry. */
     fun retry(visitId: Long) {
         errors.remove(visitId)
         tick()
@@ -65,20 +88,35 @@ class DictationEngine(
             do {
                 rerun.remove(visitId)
                 errors.remove(visitId)
+                errorDetails.remove(visitId)
+                val gen = generation[visitId] ?: 0
                 val input = repo.extractionInput(visitId)
                 if (input.lines.isEmpty()) break
                 repo.setSegmentStatus(input.segmentIds, "working", unlessStatus = "done")
                 tick()
                 try {
-                    val reply = claude.complete(Extraction.prompt(input.medsOnFile, input.lines))
+                    val reply = claude.complete(
+                        Extraction.prompt(
+                            medsOnFile = input.medsOnFile,
+                            lines = input.lines,
+                            diagnoses = input.diagnoses,
+                            visitDate = runCatching { java.time.LocalDate.parse(input.visitDate) }
+                                .getOrElse { java.time.LocalDate.now() },
+                        ),
+                    )
                     val chart = Extraction.parse(reply)
-                    repo.saveDraft(visitId, chart.toString(), claude.model)
-                    repo.setSegmentStatus(input.segmentIds, "done")
+                    // If the visit was cleared while Claude was working, this chart belongs to lines that are gone.
+                    if ((generation[visitId] ?: 0) == gen) {
+                        repo.saveDraft(visitId, chart.toString(), claude.model)
+                        repo.setSegmentStatus(input.segmentIds, "done")
+                    }
                 } catch (e: ClaudeClient.ApiException) {
                     errors[visitId] = e.userMessage
+                    e.details?.let { errorDetails[visitId] = "Model: ${claude.model}\n" + it }
                     repo.setSegmentStatus(input.segmentIds, "failed", unlessStatus = "done")
                 } catch (e: Exception) {
                     errors[visitId] = "The chart couldn't be updated. Tap Retry."
+                    errorDetails[visitId] = "Model: ${claude.model}\n" + e.toString()
                     repo.setSegmentStatus(input.segmentIds, "failed", unlessStatus = "done")
                 }
                 tick()
@@ -95,6 +133,6 @@ class DictationEngine(
     }
 
     private fun tick() {
-        _changes.value = _changes.value + 1
+        _changes.update { it + 1 }   // atomic: two threads ticking at once must not lose a change
     }
 }

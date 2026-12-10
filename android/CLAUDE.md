@@ -8,13 +8,23 @@ install steps plainly and prefer doing things over telling him to.
 ## Current status
 
 - **Phase 1 built and verified on his phone (2026-12-09):** visit list, Chart tab with seed data, tap-to-source.
-- **Phase 2 written (2026-12-09), not yet built:** Dictate tab (typing box, keyboard mic works, Sample line
+- **Phase 2 built and tested on his phone with Haiku (2026-12-09):** Dorothy and Rosa sample visits run; safety
+  checks passed (no invented wound width/depth, missing drug details flagged, BP retake used). Findings drove
+  **Phase 2.1 (written 2026-12-09, not yet built):** prompt revisions in `ai/Extraction.kt` (today's date so
+  "Monday" becomes a date; `vital_notes`; `abnormal` list shown red; `uncertain` only for possibly misheard;
+  no vitals restated in assessments and null for systems not discussed; wound `closure` and `odor_infection`;
+  medication `said_as`, patient's reason in problem notes, `medications.<name>` sources; cleaner
+  recommendation items and `missing`), and in `data/DraftChart.kt` (weight change since last signed visit,
+  red at +2 lb; previous wound measurement; shared source for L×W×D; any value without a matching source is
+  marked Check "Not found in the dictation" and doesn't count in the sign checklist). Dictate tab has
+  testing aids **Re-chart** (`engine.retry`) and **Clear visit** (`Repository.clearVisit`, drafts only).
+- Phase 2 details: Dictate tab (typing box, keyboard mic works, Sample line
   button from `assets/samples/visit_scripts.json`, line statuses, Retry), AI charting through the Claude API
   (`ai/ClaudeClient.kt`, `ai/Extraction.kt` = v1's prompt and SHAPE unchanged, `ai/DictationEngine.kt` = v1's
   processVisit: whole transcript re-sent after each line, re-run if a line arrives mid-pass), identity check
   (`data/IdentityCheck.kt`, port of v1 identityStatus), draft Chart tab (`data/DraftChart.kt`: Check flags,
   corrections, sign checklist with Sign disabled until Phase 5), Physician tab request cards.
-- **API key:** `claude.apiKey=` (and optional `claude.model=`, default `claude-sonnet-5-5`) in
+- **API key:** `claude.apiKey=` (and optional `claude.model=`, default `claude-sonnet-5-5`; he chose to start on `claude-haiku-5-5`, set in his local.properties) in
   `android/local.properties` on his PC, read into BuildConfig at build time. Never commit it; don't share
   the APK while it holds the key. Without a key, Add to chart shows an error explaining where it goes.
 - Phases (ANDROID-DESIGN.md, Section 11): 1 skeleton, 2 typed dictation + AI extraction (port v1),
@@ -76,3 +86,38 @@ install steps plainly and prefer doing things over telling him to.
 - Identity check runs on the phone, not through AI; a mismatch blocks signing.
 - Physician requests are never auto-sent.
 - Audio is deleted at signing (retention window is a setting, default 0 days).
+
+## Round 3 and code review (2026-12-09, written, not yet built; version 2.0-phase2.2)
+
+- Phase 2.1 built and tested: Dorothy and Rosa pass the key checks (Respiratory blank for Rosa, closure,
+  said-as names, reasons, dates, red flags). The first 2.1 run failed "unreadable" because replies hit the
+  4,096-token cap; cap is now 8,192, a cut-off reply says so, trailing commas are tolerated, and a Details
+  button shows stop reason, token count and the reply's start and end.
+- Round 3 prompt fixes: worked example for "right is the same" (it had regressed), named days only (spans kept
+  as said), reasons only for discrepancy/not_taking/partial and never "reason not given", dose line = order on
+  file, tighter `abnormal` judged against the patient's diagnoses (now sent in the prompt), and the visit's own
+  date instead of today's (so Re-chart of an older visit converts "Monday" correctly).
+- Pain stays a vital sign; when its location is the wound, the wound card repeats it "from Vitals".
+- Code review fixes: Clear visit bumps a per-visit generation so a pass already running can't save its chart
+  after the clear; `changes` ticks atomically; unsigned visits from earlier days with dictation are listed
+  ("Unsigned from earlier days") instead of vanishing at midnight; sign checklist says when lines failed.
+- Known, not fixed: Sample line matches exact text (an edited sample line is offered again); previous wound
+  measurement takes the patient's latest wound, which is wrong if a patient has several wounds; the
+  prototype schedule creates a draft visit per active episode every day; DB not encrypted; API key in the APK.
+
+## Round 4 (2026-12-09, written, not yet built; version 2.0-phase2.3)
+
+- Phase 2.2 built and tested on all three sample visits with Haiku: every key check passes (Respiratory
+  blank and reported for Rosa, closure, said-as names, reasons, named-day dates, spans kept, tighter red,
+  pain on the wound card, albuterol overuse flagged, unrecorded pain reported for Harold).
+- Round 4: `prior_values` in the prompt for earlier vitals the nurse states ("last visit was 168.8"); the app
+  compares a spoken earlier weight with the last signed weight and shows "You said ... but the record shows
+  ... Check which is right." (Check tag, not red); with a record to compare, weight red comes only from the
+  app's +2 lb calculation. "Said" is hidden when every word of it is a whole word of the chart name
+  (`isJustPartOf`: hides Metoprolol, Albuterol, "the potassium"; keeps Lasix, Tylenol, "the oxy"). Wound-card
+  pain note no longer repeats the location. Prompt names a fixed home for findings that moved between
+  sections (pillows/dyspnea: respiratory; walking/transfers: musculoskeletal; helpers: psychosocial; hazards:
+  home_safety; nothing repeated).
+- Next: the six edge-case tests in `Charting App Test Scripts.docx` (use Clear visit between them), then
+  Phase 3 (recording: foreground service with microphone type, VOICE_RECOGNITION source, as in Cardio Log).
+
