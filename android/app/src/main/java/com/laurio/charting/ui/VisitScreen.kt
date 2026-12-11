@@ -814,12 +814,18 @@ private fun MedRow(m: MedView, c: ChartData, onSource: (String) -> Unit) {
     }
     Row(rowModifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f)) {
-            Text(
-                m.name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (m.abnormal) AlertRed else MaterialTheme.colorScheme.onSurface,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    m.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (m.abnormal) AlertRed else MaterialTheme.colorScheme.onSurface,
+                )
+                if (m.uncertain) {
+                    Spacer(Modifier.width(8.dp))
+                    Pill("Check", WarnAmber, WarnAmberBg)
+                }
+            }
             m.saidAs?.let {
                 Text("Said: “$it”", style = MaterialTheme.typography.bodySmall, color = Blue)
             }

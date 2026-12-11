@@ -31,7 +31,9 @@ import java.util.concurrent.LinkedBlockingQueue
 import kotlin.math.sqrt
 
 /**
- * Records a visit and turns speech into lines, one line per pause, handed to [onLine] (which charts them).
+ * Records a visit and turns speech into lines handed to [onLine] (which charts them). The recognizer reports a
+ * piece at every small breath ("Pull 76 regular", "Rest 16"), so pieces are joined into one line until the nurse
+ * has been quiet for [JOIN_MS], or the line gets long.
  *
  * Best case (Android 13+): the app records the microphone itself, saves it as a WAV file (kept until the visit is
  * signed, for tap-to-source playback in Phase 4), and feeds the same audio to the phone's speech recognizer through
@@ -86,6 +88,14 @@ class VisitRecorder(
     private var sessionId = 0
 
     private val finishTimeout = Runnable { if (_state.value.phase == Phase.FINISHING) finish() }
+
+    // The line being built from pieces, sent when the nurse pauses.
+    private val pendingParts = ArrayList<String>()
+    private var pendingStartMs: Long? = null
+    private var pendingEndMs: Long? = null
+    private var pendingCapture: Capture? = null
+    private var pendingMode: Mode? = null
+    private val commitRunnable = Runnable { commitPending() }
 
     fun start(visitId: Long) {
         if (_state.value.active) return
@@ -255,7 +265,7 @@ class VisitRecorder(
         when {
             // Nothing said for a while: just keep listening.
             code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                _state.update { it.copy(partial = "") }
+                showLive("")
                 restartSoon(100)
             }
             code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
@@ -275,25 +285,68 @@ class VisitRecorder(
         }
     }
 
+    /** A finished piece of speech: add it to the line being built and wait for a pause. */
     private fun emit(results: Bundle?) {
         val text = text(results)
-        _state.update { it.copy(partial = "") }
-        if (text.isEmpty()) return
+        if (text.isEmpty()) {
+            showLive("")
+            return
+        }
         modeWorked = true
         errorsInARow = 0
-        val visitId = _state.value.visitId ?: return
         val m = mode ?: return
         val c = capture
+        if (pendingParts.isNotEmpty() && pendingCapture !== c) commitPending()   // the recording changed
         val end = c?.positionMs()
-        val audio = LineAudio(m.dbEngine, c?.file?.absolutePath, if (c != null) segmentStartMs else null, end)
-        if (end != null) segmentStartMs = end
-        c?.lines = (c?.lines ?: 0) + 1
-        _state.update { it.copy(lines = it.lines + 1, phase = if (it.phase == Phase.STARTING) Phase.LISTENING else it.phase) }
-        onLine(visitId, text.replaceFirstChar { it.uppercase() }, audio)
+        if (pendingParts.isEmpty()) {
+            pendingStartMs = if (c != null) segmentStartMs else null
+            pendingCapture = c
+            pendingMode = m
+        }
+        if (end != null) {
+            segmentStartMs = end
+            pendingEndMs = end
+        }
+        pendingParts.add(text)
+        showLive("")
+        _state.update { if (it.phase == Phase.STARTING) it.copy(phase = Phase.LISTENING) else it }
+        main.removeCallbacks(commitRunnable)
+        if (pendingParts.joinToString(" ").length >= MAX_LINE_CHARS) {
+            commitPending()
+        } else {
+            main.postDelayed(commitRunnable, JOIN_MS)
+        }
+    }
+
+    /** Shows the line being built plus the words being heard right now. */
+    private fun showLive(partial: String) {
+        val live = (pendingParts + partial).filter { it.isNotBlank() }.joinToString(" ")
+        _state.update { it.copy(partial = live) }
+    }
+
+    /** Sends the line built so far to be charted. */
+    private fun commitPending() {
+        main.removeCallbacks(commitRunnable)
+        if (pendingParts.isEmpty()) return
+        val text = pendingParts.joinToString(" ").trim().replaceFirstChar { it.uppercase() }
+        val visitId = _state.value.visitId
+        val m = pendingMode ?: mode
+        val c = pendingCapture
+        val audio = m?.let { LineAudio(it.dbEngine, c?.file?.absolutePath, pendingStartMs, pendingEndMs) }
+        pendingParts.clear()
+        pendingStartMs = null
+        pendingEndMs = null
+        pendingCapture = null
+        pendingMode = null
+        if (visitId == null || audio == null || text.isEmpty()) return
+        c?.let { it.lines++ }
+        _state.update { it.copy(lines = it.lines + 1, partial = "") }
+        onLine(visitId, text, audio)
     }
 
     private fun finish(message: String? = null) {
         main.removeCallbacks(finishTimeout)
+        commitPending()   // the last words go in before the recording closes
         sessionId++   // ignore anything the old recognizer still sends
         recognizer?.let {
             runCatching { it.cancel() }
@@ -310,6 +363,7 @@ class VisitRecorder(
     }
 
     private fun stopCapture() {
+        commitPending()   // a line from this recording must be counted before an empty recording is deleted
         val c = capture ?: return
         capture = null
         c.stopAndJoin()
@@ -320,6 +374,13 @@ class VisitRecorder(
         capture?.detach()
         readEnd?.let { runCatching { it.close() } }
         readEnd = null
+    }
+
+    companion object {
+        /** Quiet this long ends a line. */
+        private const val JOIN_MS = 2000L
+        /** A line this long is sent even without a pause, so charting keeps up. */
+        private const val MAX_LINE_CHARS = 300
     }
 
     private fun audioFile(visitId: Long): File {
@@ -373,8 +434,12 @@ class VisitRecorder(
             val t = text(partialResults)
             if (t.isNotEmpty()) {
                 modeWorked = true
-                _state.update {
-                    it.copy(partial = t, phase = if (it.phase == Phase.STARTING) Phase.LISTENING else it.phase)
+                _state.update { if (it.phase == Phase.STARTING) it.copy(phase = Phase.LISTENING) else it }
+                showLive(t)
+                // Still talking: keep the line open.
+                if (pendingParts.isNotEmpty()) {
+                    main.removeCallbacks(commitRunnable)
+                    main.postDelayed(commitRunnable, JOIN_MS)
                 }
             }
         }

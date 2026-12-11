@@ -171,6 +171,7 @@ object DraftChart {
                 sourceKey = key,
                 saidAs = m.str("said_as")?.takeUnless { isJustPartOf(it, name) },
                 abnormal = isAbnormal("medications.$name"),
+                uncertain = uncertain.any { it.equals("medications.$name", ignoreCase = true) },
             )
         }
 

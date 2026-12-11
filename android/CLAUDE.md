@@ -142,3 +142,26 @@ install steps plainly and prefer doing things over telling him to.
   referrals to other programs (social work, Meals on Wheels) list nothing under Needs.
 - Untested risks: whether this phone's recognizer accepts our audio (EXTRA_AUDIO_SOURCE) and segmented sessions;
   how often lines split mid-thought; misheard drug names.
+
+## Phase 3.1 (2026-12-11, written, not yet built; version 2.0-phase3.1)
+
+- Phase 3 built and tested on his Flip6 with Rosa: mode was "On-device speech · audio saved" (best case),
+  recording continued with the phone locked, Stop kept the last sentence, and the chart, Physician tab and ID
+  check matched the typed runs despite sound-alike errors ("pull 76", "Sarah's drainage", "Love knocks" for
+  Lovenox, "Lent" for Lantus, "per horror meter"). Problem: 23 lines for 6 sentences, uneven splits.
+- `VisitRecorder` now joins the recognizer's pieces into one line until 2 s of quiet (partial results keep the
+  line open) or 300 characters; the live box shows the line being built. Pending text is sent before Stop
+  finishes and before a recording is closed (so it isn't deleted as empty).
+- Prompt: dictation comes from speech recognition; a medication matched by sound from a name that isn't a real
+  drug goes in `uncertain` as `medications.<name>`. `MedView.uncertain` shows a Check pill by the drug name.
+- Next: cloud medical speech (design Phase 6) would fix the sound-alikes at the source.
+
+## Phase 3.2 (2026-12-11, prompt only; version 2.0-phase3.2)
+
+- Phase 3.1 tested with Rosa: 6 lines for 6 sentences (joining works); Enoxaparin got Check for "love knocks";
+  Lantus heard correctly, no Check; "saris" charted as serous with Check. Problems: Check on heart rate, resp rate,
+  SpO2 and periwound when only the label was misheard ("Pulls 76", "Rusp 16", "Set 97", "Mildredness"); and
+  "less dose this morning at 7" (meant "last dose") charted as "took less this morning" with no Check.
+- `uncertain` rule rewritten: list a path only when the charted value or meaning might be wrong (a corrected word,
+  a non-drug name matched by sound, a word that reads oddly and could change meaning, e.g. "less dose"); not when
+  only a label word was misheard and the value is clear.

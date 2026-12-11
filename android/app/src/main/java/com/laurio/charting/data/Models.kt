@@ -72,6 +72,8 @@ data class MedView(
     /** The name the nurse actually said when it differs from the chart name (Lasix, the oxy). */
     val saidAs: String? = null,
     val abnormal: Boolean = false,
+    /** The name heard isn't a real drug name, so the match was a guess by sound (Lent for Lantus). */
+    val uncertain: Boolean = false,
 )
 
 /** A recommendation the nurse dictated: a proposal needing physician approval, never an order. */
