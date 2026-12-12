@@ -91,6 +91,8 @@ class VisitRecorder(
 
     // The line being built from pieces, sent when the nurse pauses.
     private val pendingParts = ArrayList<String>()
+    /** When each piece's result arrived (ms into the recording), for playing part of a line later. */
+    private val pendingEnds = ArrayList<Long>()
     private var pendingStartMs: Long? = null
     private var pendingEndMs: Long? = null
     private var pendingCapture: Capture? = null
@@ -308,6 +310,7 @@ class VisitRecorder(
             pendingEndMs = end
         }
         pendingParts.add(text)
+        pendingEnds.add(end ?: -1L)
         showLive("")
         _state.update { if (it.phase == Phase.STARTING) it.copy(phase = Phase.LISTENING) else it }
         main.removeCallbacks(commitRunnable)
@@ -332,8 +335,12 @@ class VisitRecorder(
         val visitId = _state.value.visitId
         val m = pendingMode ?: mode
         val c = pendingCapture
-        val audio = m?.let { LineAudio(it.dbEngine, c?.file?.absolutePath, pendingStartMs, pendingEndMs) }
+        val pieces = if (c != null && pendingEnds.none { it < 0 }) {
+            pendingParts.zip(pendingEnds).map { (t, e) -> LineAudio.Piece(t, e) }
+        } else null
+        val audio = m?.let { LineAudio(it.dbEngine, c?.file?.absolutePath, pendingStartMs, pendingEndMs, pieces) }
         pendingParts.clear()
+        pendingEnds.clear()
         pendingStartMs = null
         pendingEndMs = null
         pendingCapture = null

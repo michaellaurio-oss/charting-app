@@ -181,12 +181,18 @@ class Repository(private val helper: ChartingDb) {
     /** Dictated lines for a visit, oldest first. A signed seed visit shows its stored transcript instead. */
     fun segments(visitId: Long): List<SegmentView> {
         val segs = db.rows(
-            """SELECT s.seq, s.text, s.status, s.created_at, s.engine FROM transcript_segment s
+            """SELECT s.seq, s.text, s.status, s.created_at, s.engine, s.audio_uri, s.start_ms, s.end_ms
+               FROM transcript_segment s
                JOIN voice_note n ON n.voice_note_id = s.voice_note_id
                WHERE n.visit_id = ? ORDER BY s.seq""",
             visitId,
         ) {
-            SegmentView(it.int("seq"), it.str("text") ?: "", it.str("status") ?: "queued", it.str("created_at"), it.str("engine"))
+            SegmentView(
+                it.int("seq"), it.str("text") ?: "", it.str("status") ?: "queued", it.str("created_at"), it.str("engine"),
+                audioPath = it.str("audio_uri")?.takeIf { p -> java.io.File(p).exists() },
+                startMs = it.longOrNull("start_ms"),
+                endMs = it.longOrNull("end_ms"),
+            )
         }
         if (segs.isNotEmpty()) return segs
         return db.rows(
@@ -221,12 +227,12 @@ class Repository(private val helper: ChartingDb) {
             }
             d.execSQL(
                 """INSERT INTO transcript_segment
-                     (voice_note_id, seq, text, engine, audio_uri, start_ms, end_ms, status, created_at)
+                     (voice_note_id, seq, text, engine, audio_uri, start_ms, end_ms, pieces_json, status, created_at)
                    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM transcript_segment WHERE voice_note_id = ?),
-                           ?, ?, ?, ?, ?, 'queued', ?)""",
+                           ?, ?, ?, ?, ?, ?, 'queued', ?)""",
                 arrayOf<Any?>(
                     noteId, noteId, text, audio?.engine ?: "typed",
-                    audio?.audioPath, audio?.startMs, audio?.endMs, now,
+                    audio?.audioPath, audio?.startMs, audio?.endMs, audio?.pieces?.let { piecesJson(it) }, now,
                 ),
             )
             if (audio?.audioPath != null) {
@@ -291,6 +297,41 @@ class Repository(private val helper: ChartingDb) {
         }
         db.execSQL(sql, args.toTypedArray())
     }
+
+    /**
+     * Where in the visit's recordings the words [said] were spoken, or null if they came from a typed line or the
+     * audio is gone. Used by the source popup's Play button.
+     */
+    fun audioClip(visitId: Long, said: String): AudioClip? {
+        val segs = db.rows(
+            """SELECT s.seq, s.text, s.audio_uri, s.start_ms, s.end_ms, s.pieces_json FROM transcript_segment s
+               JOIN voice_note n ON n.voice_note_id = s.voice_note_id
+               WHERE n.visit_id = ? AND s.audio_uri IS NOT NULL AND s.start_ms IS NOT NULL AND s.end_ms IS NOT NULL
+               ORDER BY s.seq""",
+            visitId,
+        ) {
+            ClipMatcher.SegmentAudio(
+                seq = it.int("seq"),
+                text = it.str("text") ?: "",
+                path = it.str("audio_uri")!!,
+                startMs = it.long("start_ms"),
+                endMs = it.long("end_ms"),
+                pieces = it.str("pieces_json")?.let { j -> parsePieces(j) },
+            )
+        }.filter { java.io.File(it.path).exists() }
+        return ClipMatcher.find(said, segs)
+    }
+
+    private fun piecesJson(pieces: List<LineAudio.Piece>): String {
+        val a = org.json.JSONArray()
+        pieces.forEach { a.put(org.json.JSONObject().put("t", it.text).put("e", it.endMs)) }
+        return a.toString()
+    }
+
+    private fun parsePieces(json: String): List<LineAudio.Piece>? = runCatching {
+        val a = org.json.JSONArray(json)
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { LineAudio.Piece(it.getString("t"), it.getLong("e")) } }
+    }.getOrNull()
 
     /** Every saved audio file of a visit, so Clear visit (and later, signing) can delete them. */
     fun audioFiles(visitId: Long): List<String> =
@@ -580,6 +621,7 @@ private inline fun <T> SQLiteDatabase.rows(sql: String, vararg args: Any?, map: 
 private fun Cursor.idx(name: String) = getColumnIndexOrThrow(name)
 private fun Cursor.str(name: String): String? = idx(name).let { if (isNull(it)) null else getString(it) }
 private fun Cursor.long(name: String): Long = getLong(idx(name))
+private fun Cursor.longOrNull(name: String): Long? = idx(name).let { if (isNull(it)) null else getLong(it) }
 private fun Cursor.int(name: String): Int = getInt(idx(name))
 private fun Cursor.intOrNull(name: String): Int? = idx(name).let { if (isNull(it)) null else getInt(it) }
 private fun Cursor.dbl(name: String): Double = getDouble(idx(name))

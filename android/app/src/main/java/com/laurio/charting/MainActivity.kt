@@ -41,6 +41,7 @@ private fun AppRoot(app: ChartingApp) {
             engine = app.engine,
             samples = app.samples,
             recorder = app.recorder,
+            player = app.player,
             visitId = visitId,
             onBack = { openVisitId = null },
         )

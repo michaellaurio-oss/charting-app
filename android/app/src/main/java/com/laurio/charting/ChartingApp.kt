@@ -6,6 +6,7 @@ import com.laurio.charting.ai.DictationEngine
 import com.laurio.charting.data.ChartingDb
 import com.laurio.charting.data.Repository
 import com.laurio.charting.data.SampleScripts
+import com.laurio.charting.speech.ClipPlayer
 import com.laurio.charting.speech.VisitRecorder
 
 class ChartingApp : Application() {
@@ -13,6 +14,7 @@ class ChartingApp : Application() {
     val engine: DictationEngine by lazy { DictationEngine(repository, ClaudeClient()) }
     val samples: SampleScripts by lazy { SampleScripts(this) }
     /** One recording at a time; each spoken line goes to the dictation engine like a typed one. */
+    val player: ClipPlayer by lazy { ClipPlayer() }
     val recorder: VisitRecorder by lazy {
         VisitRecorder(this) { visitId, text, audio -> engine.addLine(visitId, text, audio) }
     }

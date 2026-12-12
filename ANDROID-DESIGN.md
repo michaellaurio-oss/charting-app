@@ -177,7 +177,7 @@ Signing requires the checklist to pass. After signing, the chart is read-only. A
 | 2. Typed dictation | Port version 1: manual text box, extraction through Claude API, chart filling, corrections, identity check | Run the six test scripts by typing; compare with version 1 results |
 | 3. Recording | Foreground recording service, earbud routing, segmenting, on-device speech | Earbud test: compare transcript with what was said |
 | 4. Tap-to-source audio | Segment time ranges, Play button | Tap a value, hear the right words |
-| 5. Physician and sign | Proposed orders, Share to Teams, Mark as sent, sign and lock, retention clean-up | Tests 1 to 6 by voice; audio gone after signing |
+| 5. Review, physician and sign | Hand edits on the Chart tab (tap a field to fix it; shown as "Edited by nurse" with the AI's value kept as superseded; dictation and Re-chart never overwrite a nurse edit; confirming a Check field clears it; older unsigned visits labeled clearly, e.g. "From 12/09 · typed", so two drafts for one patient can't be confused), proposed orders, Share to Teams, Mark as sent, sign and lock, retention clean-up | Tests 1 to 6 by voice; an edited value survives Re-chart; audio gone after signing |
 | 6. Cloud speech | Google medical model, engine switch, offline re-run | Same lines through both engines; compare accuracy |
 
 Phases 1 and 2 give a working Android version of version 1. Phase 3 is where it surpasses it.

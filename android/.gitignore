@@ -8,3 +8,4 @@ install.local.bat
 captures/
 .kotlin/
 ~$*
+debug/

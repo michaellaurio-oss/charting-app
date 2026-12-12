@@ -127,6 +127,9 @@ data class SegmentView(
     val status: String,      // queued | working | done | failed
     val addedAt: String?,
     val engine: String? = null,   // typed | on_device | cloud
+    val audioPath: String? = null,
+    val startMs: Long? = null,
+    val endMs: Long? = null,
 )
 
 /** Where a spoken line came from: the speech engine and, when the audio was saved, its slice of the recording. */
@@ -135,7 +138,11 @@ data class LineAudio(
     val audioPath: String?,       // the visit's WAV file, or null when the phone couldn't save audio
     val startMs: Long?,
     val endMs: Long?,
-)
+    /** The recognizer's pieces joined into this line, each with when it ended, for playing part of a line. */
+    val pieces: List<Piece>? = null,
+) {
+    data class Piece(val text: String, val endMs: Long)
+}
 
 /** Everything one visit screen shows. */
 data class VisitBundle(

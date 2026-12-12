@@ -165,3 +165,53 @@ install steps plainly and prefer doing things over telling him to.
 - `uncertain` rule rewritten: list a path only when the charted value or meaning might be wrong (a corrected word,
   a non-drug name matched by sound, a word that reads oddly and could change meaning, e.g. "less dose"); not when
   only a label word was misheard and the value is clear.
+
+## Phase 4: tap to hear the source (2026-12-11, written, not yet built; version 2.0-phase4)
+
+- Phase 3.2 Re-chart on Rosa: he reports Check now treated correctly. His wife (asked how a nurse corrects the
+  chart) prompted hand edits, now in ANDROID-DESIGN.md Phase 5. Today corrections are spoken ("correction, ...").
+- DB version 3 (`upgrade_3.sql`): `transcript_segment.pieces_json` = the recognizer pieces joined into a spoken
+  line, each with the ms it ended. `VisitRecorder` saves them via `LineAudio.pieces`.
+- `data/ClipMatcher.kt`: sources are snippets, not line ids, so the snippet is matched word by word to the spoken
+  lines (best window, at least 40% of its words), then narrowed to the pieces holding those words (start 800 ms
+  before the previous piece's result, since results lag speech). Lines without pieces: proportional estimate.
+- `speech/ClipPlayer.kt`: AudioTrack playback of a WAV range with leading and trailing silence trimmed; one clip at
+  a time, `playingKey` drives Stop buttons. Source popup: "Hear it" (the part) and "Whole line #n". Dictate tab:
+  Play on each spoken line. Recording, leaving the visit, or closing the popup stops playback.
+- Lines recorded before this build have no pieces, so their clips are rough; re-record to test properly.
+- Phase 4.1: first test showed BP sitting and BP standing playing the same clip (both in one recognizer piece).
+  `ClipMatcher.byVoice` now places the matched words inside the piece by voiced time (20 ms frames above
+  12% of the loudest, pauses skipped), padded 500 ms, whenever the match covers only part of the piece.
+- Phase 4.2: 4.1 was better but BP standing still opened on the last number of sitting. Clip edges now snap to the
+  nearest pause (6+ quiet 20 ms frames) within 800 ms of the estimate (start prefers the later pause), then pad
+  120 ms before and 200 ms after.
+- Phase 4.2 tested: "No recording" on Rosa until Re-chart, then clips found (cause not identified; watch for it).
+  Cardiovascular played "no dizziness. Pu-": the end ran into the next word. Phase 4.3: the end now prefers the
+  earlier pause and pads 80 ms.
+- "No recording" mystery solved with pull-debug.bat: there are two draft Rosa visits, 12/09 (visit 7, typed lines
+  from Phase 2 testing, under "Unsigned from earlier days") and 12/11 (visit 13, spoken). The message was right.
+- Measured on visit 13: the on-device recognizer reports a piece 0.74 to 1.06 s after the words end. Phase 4.4:
+  a piece's audio is [previous piece's arrival - 700 ms, its own arrival - 700 ms] (was +300 ms at the end, which
+  ran ~1 s into the next reading), and voice placement plus pause snapping now runs for every clip.
+- Phase 4.5: 4.4 tested: sitting caught "standing", standing caught "over 74", cardio cut "dizzin-". Ground truth
+  from pocketsphinx forced alignment of the pulled recording (run in the cloud workspace, not in the app). Fixes:
+  words weighted by spoken length (numbers ~1.5 syllables per digit), voiced threshold 7% of loudest, pauses
+  160 ms+, snapping may look 1 s outside the piece (the old version couldn't find the pause after the last
+  word), pads 120 ms before and 150 ms after. Simulated on all eight vitals clips: within about 0.1 s.
+- Phase 4.6: BP standing still opened on "over 74": the quote "standing 118 over 72" matched the first "over" in the line. Equal-score matches now take the tightest word span.
+
+## Planned: privacy before real patients (2026-12-11, not written, not built)
+
+- Today each charting pass sends Claude the whole visit transcript (including the spoken name, birth date and
+  member number) plus the medication list and diagnoses on file. With real patients that is protected health
+  information leaving the phone.
+- **Placeholders for identity (can be done in the prototype):** the identity check already runs on the phone, so
+  before a transcript is sent, replace the spoken name, birth date and member number with placeholders
+  (e.g. [PATIENT], [DOB], [MEMBER_ID]) and send only the patient details the prompt needs (medications,
+  diagnoses). Keep the real text on the phone for the ID check and tap-to-source. Findings and dates are still
+  sensitive, so this is not full de-identification.
+- **Before real use:** a business associate agreement with the model provider (confirm with Anthropic what is
+  available and its data-retention settings), and calls routed through the agency's server so the phone holds
+  no API key. The Google speech fallback may send raw audio to Google and would need its own agreement, or could
+  be turned off so recording stays on-device only.
+- Phase 4 done (4.6 verified on his phone: BP sitting, BP standing and Cardiovascular each play their own words). Phase 5 plan in ANDROID-DESIGN.md now also labels older unsigned visits.

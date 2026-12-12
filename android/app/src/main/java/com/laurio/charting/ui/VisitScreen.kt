@@ -54,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -81,7 +82,9 @@ import com.laurio.charting.data.SampleScripts
 import com.laurio.charting.data.SegmentView
 import com.laurio.charting.data.SourceInfo
 import com.laurio.charting.data.VisitBundle
+import com.laurio.charting.speech.ClipPlayer
 import com.laurio.charting.speech.VisitRecorder
+import com.laurio.charting.data.AudioClip
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -95,9 +98,12 @@ fun VisitScreen(
     engine: DictationEngine,
     samples: SampleScripts,
     recorder: VisitRecorder,
+    player: ClipPlayer,
     visitId: Long,
     onBack: () -> Unit,
 ) {
+    // Leaving the visit stops any clip that's playing.
+    DisposableEffect(visitId) { onDispose { player.stop() } }
     // Reload whenever the dictation engine reports a change (new line, chart updated, error).
     val tick by engine.changes.collectAsState()
     val bundle by produceState<VisitBundle?>(initialValue = null, visitId, tick) {
@@ -169,7 +175,7 @@ fun VisitScreen(
                 }
             }
             when (selected) {
-                0 -> DictateTab(b, engine, samples, recorder, visitId, processing)
+                0 -> DictateTab(b, engine, samples, recorder, player, visitId, processing)
                 1 -> ChartTab(c, busy, hasLines = b.segments.isNotEmpty(), failed = b.segments.any { it.status == "failed" }) { key ->
                     c.sources[key]?.let { openSource = key to it }
                 }
@@ -179,33 +185,77 @@ fun VisitScreen(
     }
 
     openSource?.let { (key, src) ->
-        AlertDialog(
-            onDismissRequest = { openSource = null },
-            confirmButton = { TextButton(onClick = { openSource = null }) { Text("Close") } },
-            title = { Text("Source: " + com.laurio.charting.data.DraftChart.pretty(key)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("What was said", style = MaterialTheme.typography.labelMedium, color = Muted)
-                    Text(
-                        "“${src.said}”",
-                        fontStyle = FontStyle.Italic,
-                        modifier = Modifier.background(SourceBg, RoundedCornerShape(6.dp)).padding(10.dp),
-                    )
-                    val conf = src.confidence?.let { String.format(Locale.US, "%.0f%% confidence", it * 100) }
-                    Text(
-                        listOfNotNull(conf, src.review).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
-                    )
-                    Text(
-                        "Audio playback of this clip arrives in Phase 4.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
-                    )
-                }
-            },
-        )
+        val isDraft = bundle?.chart?.isDraft == true
+        SourceDialog(key, src, isDraft, repo, player, visitId) {
+            player.stop()
+            openSource = null
+        }
     }
+}
+
+/** What the nurse said for one chart value, with Play buttons for the recording when there is one. */
+@Composable
+private fun SourceDialog(
+    key: String,
+    src: SourceInfo,
+    isDraft: Boolean,
+    repo: Repository,
+    player: ClipPlayer,
+    visitId: Long,
+    onClose: () -> Unit,
+) {
+    // null while looking; Pair(true, clip) once looked (clip null when there's no recording).
+    val found by produceState<Pair<Boolean, AudioClip?>?>(initialValue = null, key, src.said) {
+        value = true to withContext(Dispatchers.IO) { if (isDraft) repo.audioClip(visitId, src.said) else null }
+    }
+    val playing by player.playingKey.collectAsState()
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+        title = { Text("Source: " + com.laurio.charting.data.DraftChart.pretty(key)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("What was said", style = MaterialTheme.typography.labelMedium, color = Muted)
+                Text(
+                    "“${src.said}”",
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.background(SourceBg, RoundedCornerShape(6.dp)).padding(10.dp),
+                )
+                val conf = src.confidence?.let { String.format(Locale.US, "%.0f%% confidence", it * 100) }
+                Text(
+                    listOfNotNull(conf, src.review).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+                val f = found
+                val clip = f?.second
+                when {
+                    f == null -> Text("Finding the recording…", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    clip == null -> Text(
+                        if (isDraft) "No recording for this value: it came from a typed line, or the audio was deleted."
+                        else "No recording is kept for a signed visit.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                    else -> {
+                        val partKey = "src:$key"
+                        val lineKey = "line:${clip.lineSeq}"
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = {
+                                if (playing == partKey) player.stop()
+                                else player.play(partKey, clip.path, clip.fromMs, clip.toMs)
+                            }) { Text(if (playing == partKey) "■  Stop" else "▶  Hear it") }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = {
+                                if (playing == lineKey) player.stop()
+                                else player.play(lineKey, clip.path, clip.lineFromMs, clip.lineToMs)
+                            }) { Text(if (playing == lineKey) "Stop" else "Whole line #${clip.lineSeq}") }
+                        }
+                    }
+                }
+            }
+        },
+    )
 }
 
 // ---------------- Dictate tab ----------------
@@ -216,9 +266,11 @@ private fun DictateTab(
     engine: DictationEngine,
     samples: SampleScripts,
     recorder: VisitRecorder,
+    player: ClipPlayer,
     visitId: Long,
     processing: Boolean,
 ) {
+    val playing by player.playingKey.collectAsState()
     val c = b.chart
     val rec by recorder.state.collectAsState()
     val recordingHere = rec.active && rec.visitId == visitId
@@ -316,7 +368,15 @@ private fun DictateTab(
             if (b.segments.isEmpty() && c.isDraft) {
                 item { EmptyDictation() }
             }
-            items(b.segments.reversed(), key = { it.seq }) { s -> SegmentCard(s) }
+            items(b.segments.reversed(), key = { it.seq }) { s ->
+                val k = "line:${s.seq}"
+                SegmentCard(s, playing == k) {
+                    if (playing == k) player.stop()
+                    else if (s.audioPath != null && s.startMs != null && s.endMs != null) {
+                        player.play(k, s.audioPath, s.startMs, s.endMs)
+                    }
+                }
+            }
         }
 
         if (!c.isDraft) {
@@ -349,7 +409,10 @@ private fun DictateTab(
                     here = recordingHere,
                     elsewhere = recordingElsewhere,
                     note = permissionNote ?: rec.message?.takeIf { rec.visitId == visitId },
-                    onStart = startRecording,
+                    onStart = {
+                        player.stop()
+                        startRecording()
+                    },
                     onStop = { recorder.stop() },
                 )
                 // Typing (and the sample lines for testing) are hidden while recording, to keep the screen clear.
@@ -401,7 +464,7 @@ private fun EmptyDictation() {
 }
 
 @Composable
-private fun SegmentCard(s: SegmentView) {
+private fun SegmentCard(s: SegmentView, isPlaying: Boolean, onPlay: () -> Unit) {
     val (label, fg, bg) = when (s.status) {
         "done" -> Triple("Charted", OkGreen, OkGreenBg)
         "failed" -> Triple("Not charted", AlertRed, AlertRedBg)
@@ -424,6 +487,11 @@ private fun SegmentCard(s: SegmentView) {
                 Pill(label, fg, bg)
             }
             Text(s.text, style = MaterialTheme.typography.bodyMedium)
+            if (s.audioPath != null && s.startMs != null && s.endMs != null) {
+                TextButton(onClick = onPlay, contentPadding = PaddingValues(0.dp)) {
+                    Text(if (isPlaying) "■  Stop" else "▶  Play", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }
