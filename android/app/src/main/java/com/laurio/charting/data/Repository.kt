@@ -170,7 +170,8 @@ class Repository(private val helper: ChartingDb) {
             coordination = emptyList(),
             corrections = p.corrections,
             recommendations = p.recommendations,
-            identity = IdentityCheck.check(header, p.saidName, p.saidDob, p.saidMember),
+            // A member number typed from the card is exact: it wins over anything heard, without relying on the AI.
+            identity = IdentityCheck.check(header, p.saidName, p.saidDob, typedMemberNumber(visit.visitId) ?: p.saidMember),
             missingCore = p.missingCore,
             sources = p.sources,
         )
@@ -332,6 +333,14 @@ class Repository(private val helper: ChartingDb) {
         val a = org.json.JSONArray(json)
         (0 until a.length()).map { i -> a.getJSONObject(i).let { LineAudio.Piece(it.getString("t"), it.getLong("e")) } }
     }.getOrNull()
+
+    /** The latest member number typed from the card on the Dictate tab, if any. */
+    private fun typedMemberNumber(visitId: Long): String? =
+        db.rows(
+            """SELECT s.text FROM transcript_segment s JOIN voice_note n ON n.voice_note_id = s.voice_note_id
+               WHERE n.visit_id = ? AND s.engine = 'typed' AND s.text LIKE ? ORDER BY s.seq DESC LIMIT 1""",
+            visitId, "$TYPED_MEMBER_PREFIX%",
+        ) { it.str("text") }.firstOrNull()?.removePrefix(TYPED_MEMBER_PREFIX)?.trim()?.takeIf { it.isNotEmpty() }
 
     /** Every saved audio file of a visit, so Clear visit (and later, signing) can delete them. */
     fun audioFiles(visitId: Long): List<String> =
@@ -573,6 +582,9 @@ class Repository(private val helper: ChartingDb) {
         }.toMap()
 
     companion object {
+        /** How the Dictate tab writes a member number typed from the card (see VisitScreen). */
+        const val TYPED_MEMBER_PREFIX = "Member number typed from the card:"
+
         val BODY_SYSTEMS = listOf(
             "cardiovascular" to "Cardiovascular",
             "respiratory" to "Respiratory",

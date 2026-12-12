@@ -305,6 +305,58 @@ private fun DictateTab(
     var confirmClear by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf<String?>(null) }
 
+    // Spoken member numbers often lose a repeated digit ("1 1" heard as "one"). After three tries that still
+    // don't match (name and birth date fine), ask once for the number to be typed from the card.
+    var typeMember by rememberSaveable(visitId) { mutableStateOf(false) }
+    var askedToType by rememberSaveable(visitId) { mutableStateOf(false) }
+    val memberTries = b.segments.count { MEMBER_WORDS.containsMatchIn(it.text) }
+    val memberOnly = c.identity?.let { it.state == IdentityResult.State.MISMATCH && it.memberOnly } == true
+    LaunchedEffect(memberTries, memberOnly) {
+        // Once a number has been typed from the card, don't ask again (the banner button still offers it).
+        val alreadyTyped = b.segments.any { it.text.startsWith(Repository.TYPED_MEMBER_PREFIX) }
+        if (memberOnly && memberTries >= 3 && !askedToType && !alreadyTyped) {
+            askedToType = true
+            typeMember = true
+        }
+    }
+    if (typeMember) {
+        var typed by rememberSaveable(visitId) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { typeMember = false },
+            title = { Text("Type the member number") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (memberTries >= 3) {
+                            "Speech recognition may be having trouble with the member number. " +
+                                "Please type it from the patient's card."
+                        } else {
+                            "Type it from the patient's card. It's added to the visit as a typed line."
+                        },
+                    )
+                    OutlinedTextField(
+                        value = typed,
+                        onValueChange = { typed = it },
+                        singleLine = true,
+                        placeholder = { Text("e.g. MBR-5520-1187") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        engine.addLine(visitId, "${Repository.TYPED_MEMBER_PREFIX} ${typed.trim()}")
+                        typed = ""
+                        typeMember = false
+                    },
+                    enabled = typed.any { it.isDigit() },
+                ) { Text("Use this number") }
+            },
+            dismissButton = { TextButton(onClick = { typeMember = false }) { Text("Cancel") } },
+        )
+    }
+
     showDetails?.let { d ->
         AlertDialog(
             onDismissRequest = { showDetails = null },
@@ -347,7 +399,7 @@ private fun DictateTab(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            c.identity?.let { id -> item { IdentityBanner(id, c.header.name) } }
+            c.identity?.let { id -> item { IdentityBanner(id, c.header.name) { typeMember = true } } }
             if (b.segments.isNotEmpty()) {
                 item { ChartStatus(processing, b.segments.size, b.chartUpdatedAt) }
             }
@@ -496,6 +548,9 @@ private fun SegmentCard(s: SegmentView, isPlaying: Boolean, onPlay: () -> Unit) 
     }
 }
 
+/** Lines that try to say the member number. */
+private val MEMBER_WORDS = Regex("""\b(mbr|member)\b""", RegexOption.IGNORE_CASE)
+
 /** Tells the nurse when the chart is being rebuilt and when it last finished. */
 @Composable
 private fun ChartStatus(processing: Boolean, lines: Int, updatedAt: String?) {
@@ -628,7 +683,7 @@ private fun IdentityChip(id: IdentityResult, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun IdentityBanner(id: IdentityResult, patientName: String) {
+private fun IdentityBanner(id: IdentityResult, patientName: String, onTypeMember: (() -> Unit)? = null) {
     val (fg, bg) = when (id.state) {
         IdentityResult.State.OK -> OkGreen to OkGreenBg
         IdentityResult.State.MISMATCH -> AlertRed to AlertRedBg
@@ -654,6 +709,11 @@ private fun IdentityBanner(id: IdentityResult, patientName: String) {
                     color = fg, style = MaterialTheme.typography.bodySmall,
                 )
                 id.issues.forEach { Text("• $it", color = fg, style = MaterialTheme.typography.bodySmall) }
+                if (id.memberOnly && onTypeMember != null) {
+                    TextButton(onClick = onTypeMember, contentPadding = PaddingValues(0.dp)) {
+                        Text("Type the member number instead")
+                    }
+                }
             }
             IdentityResult.State.PENDING -> {
                 Text("Verify identity", color = fg, fontWeight = FontWeight.SemiBold)

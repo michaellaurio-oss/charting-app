@@ -90,6 +90,8 @@ data class IdentityResult(
     val issues: List<String> = emptyList(),
     val need: List<String> = emptyList(),
     val memberMatched: Boolean = false,
+    /** The only mismatch is the member number: likely misheard digits, not the wrong patient. */
+    val memberOnly: Boolean = false,
 ) {
     enum class State { OK, MISMATCH, PENDING }
 }

@@ -215,3 +215,27 @@ install steps plainly and prefer doing things over telling him to.
   no API key. The Google speech fallback may send raw audio to Google and would need its own agreement, or could
   be turned off so recording stays on-device only.
 - Phase 4 done (4.6 verified on his phone: BP sitting, BP standing and Cardiovascular each play their own words). Phase 5 plan in ANDROID-DESIGN.md now also labels older unsigned visits.
+
+## Edge-case tests by voice (2026-12-11), version 2.0-phase4.7
+
+- Test 1 (Dorothy identity) passed: mismatch banner with both dates, vitals still chart, ID verified after the
+  correction, Corrections lists the birth date.
+- Test 2 (Harold) found: the recognizer drops a repeated digit ("1 1" -> "one"), so spoken member numbers are fragile;
+  and a real bug: IdentityCheck compared "55201187" with "mbr55201187" (letters kept), so a correctly heard number
+  without the MBR prefix was a mismatch (Dorothy passed only because the AI wrote "MBR"). Fixed: member numbers
+  compare by digits; other letters must still match. Corrections now show "Birth date: 03/04/1948 -> 03/14/1948".
+- Open decision for Michael: make name + birth date the two identifiers that verify, and a member number mismatch
+  an amber "check the card" warning instead of a block (he objected to asking nurses to say numbers in groups).
+- Phase 4.8 (his idea): when the only identity mismatch is the member number, the red banner offers "Type the member
+  number instead"; after 3 lines that mention "MBR"/"member" with it still mismatched, a dialog opens once:
+  "Speech recognition may be having trouble with the member number. Please type it from the patient's card."
+  The typed number is added as a typed line ("Member number typed from the card: ..."), so it is charted and on
+  record. Name or birth date mismatches never offer this. `IdentityResult.memberOnly` drives it.
+- Phase 4.8 tested: the popup opened by itself on Harold; the typed line verified ID. Test 2 passed (SpO2 91 and
+  weight 150.4 with corrections, wheezes both upper lobes, room air, pain 2/10 chest wall). One error: weight 150.4
+  carried the note "with shoes on", which was the reason the 152 was wrong. Phase 4.9 prompt: a correction's reason
+  explains the replaced value and is never a note on the kept one.
+- Phase 4.10: after Re-chart the AI chose a spoken member number over the typed one, so the mismatch and the popup
+  came back. Now the identity check uses the latest "Member number typed from the card:" line directly
+  (`Repository.typedMemberNumber`, no AI), the prompt says the typed line wins, and the popup never re-opens once
+  a number has been typed (the banner button still offers it).

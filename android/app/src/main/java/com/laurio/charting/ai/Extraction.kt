@@ -53,7 +53,8 @@ The visit date is $todayText.
 
 Rules:
 - Use only what the nurse said. Never invent or assume values. Fields she did not mention stay null.
-- Later statements override earlier ones ("actually", "let me retake", "correction"). Record each override in "corrections".
+- A line "Member number typed from the card: ..." was typed by the nurse from the patient's card and is exact: use it for identity.member_id over any spoken member number.
+- Later statements override earlier ones ("actually", "let me retake", "correction", "scratch that"). Record each override in "corrections". The reason given for a correction explains why the earlier value was wrong, so it never becomes a note on the value kept: "weight 152, no, scratch that, he had his shoes on, 150.4" charts weight 150.4 with no note about shoes.
 - Resolve references from context and chart the resolved finding, never the reference. Example: "Left ankle plus two pitting edema, right is the same" is charted as "+2 pitting edema bilateral ankles". Never leave "the same" in the chart.
 - Dates: write named days ("Monday", "yesterday", "last Tuesday") as dates in MM/DD form, counted back from the visit date. Keep spans and durations as said ("the last two days", "three days ago", "this past week") and times of day as said ("this morning at 7").
 - identity = exactly what she said aloud for name, birth date (YYYY-MM-DD) and member number. Do not fill identity from anything else.

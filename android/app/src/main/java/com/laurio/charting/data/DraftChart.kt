@@ -186,7 +186,13 @@ object DraftChart {
         )
 
         val corrections = c.optJSONArray("corrections").objects().map { x ->
-            "${pretty(x.str("field"))}: ${x.str("from") ?: "?"} → ${x.str("to") ?: "?"}"
+            val field = x.str("field")
+            fun shown(v: String?) = when {
+                v == null -> "?"
+                v.matches(Regex("""\d{4}-\d{2}-\d{2}""")) -> Repository.fmtDate(v)   // 1948-03-04 -> 03/04/1948
+                else -> v
+            }
+            "${pretty(field)}: ${shown(x.str("from"))} → ${shown(x.str("to"))}"
         }
         val recs = c.optJSONArray("recommendations").objects().mapNotNull { r ->
             val item = r.str("item") ?: return@mapNotNull null
@@ -218,6 +224,11 @@ object DraftChart {
     fun pretty(path: String?): String {
         if (path == null) return "Value"
         val key = path.substringAfter('.')
+        when (key) {
+            "dob" -> return "Birth date"
+            "member_id" -> return "Member number"
+            "name" -> if (path.startsWith("identity")) return "Name"
+        }
         VITALS.firstOrNull { it.first == key }?.let { return it.second }
         Repository.BODY_SYSTEMS.firstOrNull { it.first == key }?.let { return it.second }
         WOUND.firstOrNull { it.first == key }?.let { return "Wound " + it.second.lowercase(Locale.US) }
