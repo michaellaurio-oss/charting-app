@@ -175,7 +175,7 @@ fun VisitScreen(
                 }
             }
             when (selected) {
-                0 -> DictateTab(b, engine, samples, recorder, player, visitId, processing)
+                0 -> DictateTab(b, repo, engine, samples, recorder, player, visitId, processing)
                 1 -> ChartTab(c, busy, hasLines = b.segments.isNotEmpty(), failed = b.segments.any { it.status == "failed" }) { key ->
                     c.sources[key]?.let { openSource = key to it }
                 }
@@ -263,6 +263,7 @@ private fun SourceDialog(
 @Composable
 private fun DictateTab(
     b: VisitBundle,
+    repo: Repository,
     engine: DictationEngine,
     samples: SampleScripts,
     recorder: VisitRecorder,
@@ -276,13 +277,17 @@ private fun DictateTab(
     val recordingHere = rec.active && rec.visitId == visitId
     val recordingElsewhere = rec.active && rec.visitId != visitId
     val context = LocalContext.current
+    // Words the recognizer should expect: this patient's name, physicians and medications, plus charting terms.
+    val expectWords by produceState(initialValue = emptyList<String>(), visitId) {
+        value = withContext(Dispatchers.IO) { repo.biasingWords(visitId) }
+    }
     var permissionNote by remember { mutableStateOf<String?>(null) }
     val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (granted) {
             permissionNote = null
-            recorder.start(visitId)
+            recorder.start(visitId, expectWords)
         } else {
             permissionNote = "Recording needs the microphone. Allow it in Settings > Apps > Home Visit Charting > " +
                 "Permissions > Microphone. Typing still works."
@@ -297,7 +302,7 @@ private fun DictateTab(
         val missing = wanted.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) recorder.start(visitId) else askPermission.launch(missing.toTypedArray())
+        if (missing.isEmpty()) recorder.start(visitId, expectWords) else askPermission.launch(missing.toTypedArray())
     }
     val error = engine.error(visitId)
     val stuck = !processing && error == null && b.segments.any { it.status != "done" }
@@ -1011,7 +1016,18 @@ private fun PhysicianTab(c: ChartData) {
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(r.item, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                r.item,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (r.uncertain) {
+                                Spacer(Modifier.width(8.dp))
+                                Pill("Check", WarnAmber, WarnAmberBg)
+                            }
+                        }
                         r.details?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         r.rationale?.let { Text("Why: $it", style = MaterialTheme.typography.bodySmall, color = Muted) }
                         if (r.missing.isNotEmpty()) {

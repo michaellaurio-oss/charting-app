@@ -1,7 +1,7 @@
 # Sample Visit Scripts
 
 One complete visit per patient, start to finish, six lines each. These are the "happy path" visits.
-The six edge-case tests in `Charting App Test Scripts.docx` stay as they are.
+The six edge-case tests are in `android/Charting App Test Scripts.docx`.
 
 **How to use them**
 - **Version 2 (Android), from Phase 2:** the Dictate tab's **Sample line** button fills these in one line at a time

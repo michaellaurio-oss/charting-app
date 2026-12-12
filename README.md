@@ -59,7 +59,7 @@ The app puts each item where it belongs in the chart. At the end of the visit, s
 | `schema.sql` | SQLite database design: 26 tables plus trend views |
 | `seed.sql` | Sample data: one fictional patient, two visits, one voice note with extracted fields |
 | `charting.db` | Ready-built database (schema plus seed). Open it with DB Browser for SQLite. |
-| `Charting App Test Scripts.docx` | Six test scripts with expected results and a results log |
+| `android/Charting App Test Scripts.docx` | Six test scripts with expected results and a results log |
 | `Raw material/` | Reference material: chart and visit templates, a home health form, a hand-off report sheet, a charting training transcript, nursing documentation videos, and a Pega care management blueprint |
 
 Related online pages:

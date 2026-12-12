@@ -99,8 +99,12 @@ class VisitRecorder(
     private var pendingMode: Mode? = null
     private val commitRunnable = Runnable { commitPending() }
 
-    fun start(visitId: Long) {
+    /** Words the recognizer should expect on this recording (patient name, medications, charting terms). */
+    private var biasing: ArrayList<String> = ArrayList()
+
+    fun start(visitId: Long, expectWords: List<String> = emptyList()) {
         if (_state.value.active) return
+        biasing = ArrayList(expectWords)
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             _state.value = State(visitId = visitId, message = "The app needs the microphone to record.")
             return
@@ -209,6 +213,9 @@ class VisitRecorder(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            if (Build.VERSION.SDK_INT >= 33 && biasing.isNotEmpty()) {
+                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, biasing)
+            }
         }
         val c = capture
         if (m.ownAudio && c != null && Build.VERSION.SDK_INT >= 33) {

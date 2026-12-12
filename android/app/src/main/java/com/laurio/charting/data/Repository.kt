@@ -334,6 +334,21 @@ class Repository(private val helper: ChartingDb) {
         (0 until a.length()).map { i -> a.getJSONObject(i).let { LineAudio.Piece(it.getString("t"), it.getLong("e")) } }
     }.getOrNull()
 
+    /** Words for the speech recognizer to expect on this visit: patient's name, physicians, medications on file. */
+    fun biasingWords(visitId: Long): ArrayList<String> {
+        val who = db.rows(
+            """SELECT p.first_name, p.last_name, p.patient_id FROM visit v JOIN episode e ON e.episode_id = v.episode_id
+               JOIN patient p ON p.patient_id = e.patient_id WHERE v.visit_id = ?""",
+            visitId,
+        ) { Triple(it.str("first_name"), it.str("last_name"), it.long("patient_id")) }.firstOrNull()
+            ?: return com.laurio.charting.speech.Biasing.words(null, null, emptyList(), emptyList())
+        val meds = db.rows("SELECT name FROM medication WHERE patient_id = ?", who.third) { it.str("name") }.filterNotNull()
+        val doctors = db.rows("SELECT full_name FROM clinician WHERE role = 'physician'") { it.str("full_name") }
+            .filterNotNull()
+            .flatMap { n -> listOf(n, "Dr. " + n.trim().substringAfterLast(' ').removeSuffix(",")) }
+        return com.laurio.charting.speech.Biasing.words(who.first, who.second, meds, doctors)
+    }
+
     /** The latest member number typed from the card on the Dictate tab, if any. */
     private fun typedMemberNumber(visitId: Long): String? =
         db.rows(

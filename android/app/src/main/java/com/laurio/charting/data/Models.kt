@@ -82,6 +82,8 @@ data class Recommendation(
     val details: String?,
     val rationale: String?,
     val missing: List<String>,
+    /** A word in it may have been misheard (e.g. "is needed" for "as needed"), so the nurse should check it. */
+    val uncertain: Boolean = false,
 )
 
 /** Result of the on-phone identity check (ported from version 1's identityStatus). */

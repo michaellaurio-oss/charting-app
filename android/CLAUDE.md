@@ -239,3 +239,14 @@ install steps plainly and prefer doing things over telling him to.
   came back. Now the identity check uses the latest "Member number typed from the card:" line directly
   (`Repository.typedMemberNumber`, no AI), the prompt says the typed line wins, and the popup never re-opens once
   a number has been typed (the banner button still offers it).
+- All six edge-case tests run by voice (Test 5's Update & Copy half waits for Phase 5). Results: Test 1 pass; Test 2
+  pass after the member-number and shoes fixes; Test 3 pass but "no redness" landed in odor_infection and
+  musculoskeletal repeated the pain; Test 4 pass (turmeric shown as a discrepancy, not on list); Test 5 pass except
+  "four times a day as needed" heard as "is needed" and dropped silently; Test 6 pass ("wait 150 and a half" charted
+  as weight 150.5 with Check). "Rosa" was once heard as "Roosevelt" (fixed by saying it again).
+- Phase 4.11: prompt puts redness (or none) in periwound, never repeats pain in an assessment, and applies the Check
+  rule to recommendations ("is needed" -> "as needed", listed as recommendations.<item>; Check pill on the request
+  card). Recognizer biasing (`speech/Biasing.kt`, Android 13+ EXTRA_BIASING_STRINGS): patient's name, physicians,
+  medications on file with brand names, common charting terms; `Repository.biasingWords`. Untested whether his
+  phone's on-device recognizer honors it.
+- `Charting App Test Scripts.docx` now lives in android/ beside `Sample Visit Scripts.docx` (he wants test docs in one folder). Rewritten 12/11 for the phone: each test self-contained (repeats its identity line), Record/Stop, Clear visit, typed member number; Test 5 sets up its own findings.

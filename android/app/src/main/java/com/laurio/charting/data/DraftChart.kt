@@ -196,7 +196,10 @@ object DraftChart {
         }
         val recs = c.optJSONArray("recommendations").objects().mapNotNull { r ->
             val item = r.str("item") ?: return@mapNotNull null
-            Recommendation(item, r.str("details"), r.str("rationale"), r.optJSONArray("missing").strings())
+            Recommendation(
+                item, r.str("details"), r.str("rationale"), r.optJSONArray("missing").strings(),
+                uncertain = uncertain.any { it.equals("recommendations.$item", ignoreCase = true) },
+            )
         }
 
         // Sign checklist: a value only counts when the dictation backs it (no copied vitals, no guesses).
