@@ -272,3 +272,17 @@ install steps plainly and prefer doing things over telling him to.
   Edit, Looks right (Check only), Undo edit, plus the source and Hear it; a blank opens straight into editing.
   Not editable yet: medications, physician requests, identity, wound title.
 - 5.1.1 (his question): `ui/FieldInput.kt` shapes each edit box: number pad and digits only for heart rate, resp, temp, SpO2, weight, glucose, pain, wound L/W/D, with typo ranges (not clinical limits) that disable Save; BP as two boxes (top must exceed bottom); free text for the rest.
+- 5.2 sign and lock. `Repository.signVisit` (one transaction): final value per field = nurse edit, else AI value
+  (a "Looks right" keeps the AI value); writes vital_sign (BP as systolic/diastolic rows per position, site from
+  vital_notes, SpO2 qualifier = oxygen + note, pain site = pain location), system_assessment (AI red kept unless the
+  nurse replaced the text), wound_assessment (matched to an open wound sharing a word with the location, else a new
+  wound row; closure kept in wound_bed since the table has no closure column), med_reconciliation (meds not on the
+  list are added to medication as "not on list"), teaching, home_safety_item ('nurse_note'), proposed_order
+  (status draft), identity_check, extracted_field (source text, proposed vs final value, accepted/edited, keyed to
+  match the signed chart's blue dots), visit status signed + signed_at; then audio_retention_log rows, audio_uri
+  cleared, and the WAV files deleted after commit. The AI draft (chart_draft) is kept.
+- Sign rules: identity verified, all lines charted, not recording, no value left marked Check (blocking; "Looks
+  right" now also exists for medications in their popup and for requests on the Physician tab). Missing core
+  items only warn, and the confirm dialog names them. Signed visits show Homebound and Home safety from the tables.
+- Still Phase 5.3: the physician message (signed visits don't show the proposed orders yet).
+- 5.1, 5.1.1 and 5.2 tested on his phone 12/12: hand edits, number pads and range hints, Looks right, signing and locking, audio deleted with transcript and quotes kept. All worked as expected.

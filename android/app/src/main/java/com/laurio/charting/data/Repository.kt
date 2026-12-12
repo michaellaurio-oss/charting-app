@@ -116,7 +116,12 @@ class Repository(private val helper: ChartingDb) {
             wounds = wounds(visitId, visit.visitDate),
             meds = meds(visit.patientId, visitId),
             teaching = teaching(visitId),
-            other = emptyList(),
+            other = listOfNotNull(
+                db.rows("SELECT homebound_narrative FROM visit WHERE visit_id = ?", visitId) { it.str("homebound_narrative") }
+                    .firstOrNull()?.let { ChartField("Homebound", it) },
+            ) + db.rows("SELECT note FROM home_safety_item WHERE visit_id = ? AND note IS NOT NULL", visitId) {
+                ChartField("Home safety", it.str("note"))
+            },
             coordination = coordination(visitId),
             corrections = emptyList(),
             recommendations = emptyList(),
@@ -333,6 +338,259 @@ class Repository(private val helper: ChartingDb) {
         val a = org.json.JSONArray(json)
         (0 until a.length()).map { i -> a.getJSONObject(i).let { LineAudio.Piece(it.getString("t"), it.getLong("e")) } }
     }.getOrNull()
+
+    // ---------- Signing (Phase 5.2) ----------
+
+    /**
+     * Signs a draft visit: writes the reviewed chart (the AI's draft with the nurse's edits laid over it) into the
+     * chart tables, records where each value came from in extracted_field, keeps physician requests as proposed
+     * orders, locks the visit, and deletes the visit's audio (retention: deleted at signing). All in one
+     * transaction, so a failure leaves the visit unsigned. Returns null when signed, or the reason it can't be.
+     */
+    fun signVisit(visitId: Long): String? {
+        val chart = loadChart(visitId) ?: return "Visit not found."
+        if (!chart.isDraft) return "This visit is already signed."
+        if (chart.identity?.state != IdentityResult.State.OK) return "Verify the patient's identity first."
+        val json = db.rows("SELECT chart_json FROM chart_draft WHERE visit_id = ?", visitId) { it.str("chart_json") }
+            .firstOrNull()?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: org.json.JSONObject()
+        val edits = edits(visitId)
+        val abnormalSet = json.optJSONArray("abnormal")?.let { a -> (0 until a.length()).map { a.optString(it).lowercase(Locale.US) } }
+            ?.toSet() ?: emptySet()
+        val sourcesJson = json.optJSONObject("sources") ?: org.json.JSONObject()
+        fun group(n: String) = json.optJSONObject(n) ?: org.json.JSONObject()
+        fun aiValue(path: String): String? {
+            val g = path.substringBefore('.', "")
+            val k = path.substringAfter('.')
+            val o = if (g.isEmpty()) json else group(g)
+            return if (o.isNull(k)) null else o.optString(k).takeIf { it.isNotBlank() }
+        }
+        /** The value that goes on the record: the nurse's edit if she made one, otherwise the AI's. */
+        fun finalValue(path: String): String? {
+            val e = edits[path]
+            return if (e == null || e.confirmed) aiValue(path) else e.value
+        }
+        fun firstNumber(s: String?): Double? = s?.let { Regex("""-?\d+(\.\d+)?""").find(it)?.value?.toDoubleOrNull() }
+
+        val now = nowIso()
+        val d = db
+        d.beginTransaction()
+        try {
+            val status = d.rows("SELECT status FROM visit WHERE visit_id = ?", visitId) { it.str("status") }.firstOrNull()
+            if (status == "signed") return "This visit is already signed."
+            // Start clean in case an earlier attempt left anything behind.
+            listOf("vital_sign", "system_assessment", "wound_assessment", "med_reconciliation", "teaching",
+                "home_safety_item", "proposed_order", "identity_check").forEach {
+                d.execSQL("DELETE FROM $it WHERE visit_id = ?", arrayOf<Any?>(visitId))
+            }
+            val noteId = d.rows("SELECT voice_note_id FROM voice_note WHERE visit_id = ? ORDER BY voice_note_id LIMIT 1", visitId) {
+                it.long("voice_note_id")
+            }.firstOrNull()
+            val vitalNotes = group("vital_notes")
+            fun vnote(k: String) = if (vitalNotes.isNull(k)) null else vitalNotes.optString(k).takeIf { it.isNotBlank() }
+
+            // Vitals. Blood pressure is two rows (systolic, diastolic) per position.
+            fun vital(type: String, value: Double, unit: String?, position: String? = null, site: String? = null, qualifier: String? = null) {
+                d.execSQL(
+                    """INSERT INTO vital_sign (visit_id, vital_type, value_num, unit, position, site, qualifier, measured_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    arrayOf<Any?>(visitId, type, value, unit, position, site, qualifier, now),
+                )
+            }
+            for (pos in listOf("sitting", "standing")) {
+                val bp = finalValue("vitals.bp_$pos") ?: continue
+                val m = Regex("""(\d{2,3})\s*/\s*(\d{2,3})""").find(bp) ?: continue
+                vital("bp_systolic", m.groupValues[1].toDouble(), "mmHg", pos, vnote("bp_$pos"))
+                vital("bp_diastolic", m.groupValues[2].toDouble(), "mmHg", pos, vnote("bp_$pos"))
+            }
+            val simple = listOf(
+                Triple("heart_rate", "heart_rate", "bpm"), Triple("resp_rate", "resp_rate", "/min"),
+                Triple("temp_f", "temp", "F"), Triple("spo2", "spo2", "%"), Triple("weight_lb", "weight", "lb"),
+                Triple("blood_glucose", "blood_glucose", "mg/dL"), Triple("pain_score", "pain_score", "0-10"),
+            )
+            for ((key, type, unit) in simple) {
+                val v = firstNumber(finalValue("vitals.$key")) ?: continue
+                val qualifier = when (key) {
+                    "spo2" -> listOfNotNull(finalValue("vitals.oxygen"), vnote(key)).joinToString(", ").ifBlank { null }
+                    else -> vnote(key)
+                }
+                val site = if (key == "pain_score") finalValue("vitals.pain_location") else null
+                vital(type, v, unit, site = site, qualifier = qualifier)
+            }
+
+            // Body systems.
+            for ((sys, _) in BODY_SYSTEMS) {
+                val text = finalValue("assessment.$sys") ?: continue
+                // The AI's red flag stands unless the nurse replaced the text (then it was judged on other words).
+                val edit = edits["assessment.$sys"]
+                val abnormal = "assessment.$sys" in abnormalSet && (edit == null || edit.confirmed)
+                d.execSQL(
+                    "INSERT INTO system_assessment (visit_id, body_system, findings, abnormal) VALUES (?, ?, ?, ?)",
+                    arrayOf<Any?>(visitId, sys, text, if (abnormal) 1 else 0),
+                )
+            }
+
+            // Wound: matched to the patient's open wound at the same place, or added as a new wound.
+            val woundLocation = aiValue("wound.location")
+            val woundKeys = listOf("length_cm", "width_cm", "depth_cm", "wound_bed", "exudate", "periwound", "odor_infection", "treatment", "closure")
+            if (woundLocation != null || woundKeys.any { finalValue("wound.$it") != null }) {
+                val open = d.rows(
+                    "SELECT wound_id, location FROM wound WHERE patient_id = ? AND healed_date IS NULL ORDER BY wound_number",
+                    chart.visit.patientId,
+                ) { it.long("wound_id") to (it.str("location") ?: "") }
+                val woundId = open.firstOrNull { (_, loc) ->
+                    woundLocation != null && DraftChart.sharesWord(loc, woundLocation)
+                }?.first ?: (if (open.size == 1 && woundLocation == null) open.first().first else null) ?: run {
+                    val next = d.rows("SELECT COALESCE(MAX(wound_number), 0) + 1 AS n FROM wound WHERE patient_id = ?", chart.visit.patientId) {
+                        it.int("n")
+                    }.first()
+                    val type = if (woundLocation != null && Regex("incision|surgical", RegexOption.IGNORE_CASE).containsMatchIn(woundLocation)) {
+                        "surgical"
+                    } else "wound"
+                    d.execSQL(
+                        "INSERT INTO wound (patient_id, wound_number, wound_type, location, identified_date) VALUES (?, ?, ?, ?, ?)",
+                        arrayOf<Any?>(chart.visit.patientId, next, type, woundLocation ?: "unspecified", chart.visit.visitDate),
+                    )
+                    d.rows("SELECT last_insert_rowid() AS id") { it.long("id") }.first()
+                }
+                // The wound table has no closure column: it's kept with the wound bed.
+                val bed = listOfNotNull(finalValue("wound.wound_bed"), finalValue("wound.closure")?.let { "Closure: $it" })
+                    .joinToString("; ").ifBlank { null }
+                d.execSQL(
+                    """INSERT INTO wound_assessment (wound_id, visit_id, length_cm, width_cm, depth_cm, wound_bed, exudate,
+                         periwound, odor_infection, treatment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    arrayOf<Any?>(
+                        woundId, visitId, firstNumber(finalValue("wound.length_cm")), firstNumber(finalValue("wound.width_cm")),
+                        firstNumber(finalValue("wound.depth_cm")), bed, finalValue("wound.exudate"), finalValue("wound.periwound"),
+                        finalValue("wound.odor_infection"), finalValue("wound.treatment"),
+                    ),
+                )
+            }
+
+            // Medications: matched to her list; one she isn't on the list for is added so the review is kept.
+            val medList = d.rows("SELECT medication_id, name FROM medication WHERE patient_id = ? AND end_date IS NULL", chart.visit.patientId) {
+                it.long("medication_id") to (it.str("name") ?: "")
+            }
+            for (m in chart.meds) {
+                val status = m.status?.takeIf { it in setOf("taking", "not_taking", "partial", "prn", "discrepancy") } ?: continue
+                val medId = medList.firstOrNull { it.second.equals(m.name, ignoreCase = true) }?.first
+                    ?: medList.firstOrNull {
+                        it.second.substringBefore(' ').equals(m.name.substringBefore(' '), ignoreCase = true)
+                    }?.first
+                    ?: run {
+                        d.execSQL(
+                            """INSERT INTO medication (patient_id, name, dose, route, frequency, is_prn, start_date)
+                               VALUES (?, ?, 'not on list', 'unknown', 'as reported', 0, ?)""",
+                            arrayOf<Any?>(chart.visit.patientId, m.name, chart.visit.visitDate),
+                        )
+                        d.rows("SELECT last_insert_rowid() AS id") { it.long("id") }.first()
+                    }
+                val note = listOfNotNull(m.saidAs?.let { "Said as \"$it\"" }, m.note).joinToString("; ").ifBlank { null }
+                d.execSQL(
+                    "INSERT OR REPLACE INTO med_reconciliation (visit_id, medication_id, status, note) VALUES (?, ?, ?, ?)",
+                    arrayOf<Any?>(visitId, medId, status, note),
+                )
+            }
+
+            // Teaching (needs both who and what).
+            val taughtTo = finalValue("teaching.taught_to")
+            val topics = finalValue("teaching.topics")
+            if (taughtTo != null && topics != null) {
+                d.execSQL(
+                    "INSERT INTO teaching (visit_id, taught_to, topics, teach_back) VALUES (?, ?, ?, ?)",
+                    arrayOf<Any?>(visitId, taughtTo, topics, finalValue("teaching.teach_back")),
+                )
+            }
+            finalValue("home_safety")?.let {
+                d.execSQL(
+                    "INSERT INTO home_safety_item (visit_id, item, in_place, note) VALUES (?, 'nurse_note', 0, ?)",
+                    arrayOf<Any?>(visitId, it),
+                )
+            }
+
+            // Physician requests are kept as proposals, never orders (the message is sent separately).
+            for (rec in chart.recommendations) {
+                d.execSQL(
+                    "INSERT INTO proposed_order (visit_id, item, details, rationale, missing_details, status) VALUES (?, ?, ?, ?, ?, 'draft')",
+                    arrayOf<Any?>(visitId, rec.item, rec.details, rec.rationale, rec.missing.joinToString(", ").ifBlank { null }),
+                )
+            }
+            val id = group("identity")
+            d.execSQL(
+                "INSERT INTO identity_check (visit_id, name_said, dob_said, member_said, result, checked_at) VALUES (?, ?, ?, ?, 'verified', ?)",
+                arrayOf<Any?>(visitId, aiValue("identity.name"), aiValue("identity.dob"), typedMemberNumber(visitId) ?: aiValue("identity.member_id"), now),
+            )
+
+            // Where each value came from, matching the keys the signed chart shows its blue dots by.
+            if (noteId != null) {
+                d.execSQL("DELETE FROM extracted_field WHERE voice_note_id = ?", arrayOf<Any?>(noteId))
+                val target = mapOf(
+                    "vitals.bp_sitting" to "vital_sign.bp_sitting", "vitals.bp_standing" to "vital_sign.bp_standing",
+                    "vitals.heart_rate" to "vital_sign.heart_rate", "vitals.resp_rate" to "vital_sign.resp_rate",
+                    "vitals.temp_f" to "vital_sign.temp", "vitals.spo2" to "vital_sign.spo2",
+                    "vitals.weight_lb" to "vital_sign.weight", "vitals.blood_glucose" to "vital_sign.blood_glucose",
+                    "vitals.pain_score" to "vital_sign.pain_score", "wound.length_cm" to "wound_assessment.size",
+                    "wound.wound_bed" to "wound_assessment.wound_bed", "wound.exudate" to "wound_assessment.exudate",
+                    "wound.periwound" to "wound_assessment.periwound", "wound.treatment" to "wound_assessment.treatment",
+                ) + BODY_SYSTEMS.associate { (k, _) -> "assessment.$k" to "system_assessment.$k" }
+                val paths = (sourcesJson.keys().asSequence().toSet() + edits.keys)
+                for (path in paths) {
+                    val t = when {
+                        path in target -> target.getValue(path)
+                        path.startsWith("medications.", ignoreCase = true) ->
+                            "med_reconciliation." + path.substringAfter('.').substringBefore(' ').lowercase(Locale.US)
+                        else -> path
+                    }
+                    val e = edits[path]
+                    val ai = if (path.startsWith("medications.", ignoreCase = true)) null else aiValue(path)
+                    val fin = if (path.startsWith("medications.", ignoreCase = true)) null else finalValue(path)
+                    val said = if (sourcesJson.isNull(path)) null else sourcesJson.optString(path).takeIf { it.isNotBlank() }
+                    d.execSQL(
+                        """INSERT INTO extracted_field (voice_note_id, target_table, target_field, proposed_value, source_text,
+                             review_status, final_value, reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        arrayOf<Any?>(
+                            noteId, t.substringBefore('.'), t.substringAfter('.'), ai ?: fin ?: "",
+                            said, if (e != null && !e.confirmed) "edited" else "accepted", fin, now,
+                        ),
+                    )
+                }
+            }
+
+            finalValue("homebound")?.let {
+                d.execSQL("UPDATE visit SET homebound_narrative = ? WHERE visit_id = ?", arrayOf<Any?>(it, visitId))
+            }
+            d.execSQL(
+                "UPDATE visit SET status = 'signed', signed_at = ?, time_out = COALESCE(time_out, ?) WHERE visit_id = ?",
+                arrayOf<Any?>(now, now.substringAfter('T').take(5), visitId),
+            )
+
+            // Audio retention: deleted at signing. The log is the proof; transcripts are kept.
+            val files = audioFiles(visitId)
+            d.execSQL(
+                """INSERT INTO audio_retention_log (segment_id, deleted_at, reason)
+                   SELECT s.segment_id, ?, 'deleted at signing' FROM transcript_segment s
+                   JOIN voice_note n ON n.voice_note_id = s.voice_note_id
+                   WHERE n.visit_id = ? AND s.audio_uri IS NOT NULL""",
+                arrayOf<Any?>(now, visitId),
+            )
+            d.execSQL(
+                """UPDATE transcript_segment SET audio_uri = NULL
+                   WHERE voice_note_id IN (SELECT voice_note_id FROM voice_note WHERE visit_id = ?)""",
+                arrayOf<Any?>(visitId),
+            )
+            d.execSQL(
+                "UPDATE voice_note SET audio_uri = NULL, delete_after = ?, extraction_status = 'reviewed' WHERE visit_id = ?",
+                arrayOf<Any?>(now, visitId),
+            )
+            d.setTransactionSuccessful()
+            // Only after the record is safely written: remove the audio files themselves.
+            files.forEach { runCatching { java.io.File(it).delete() } }
+            return null
+        } catch (e: Exception) {
+            return "Signing failed: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            d.endTransaction()
+        }
+    }
 
     // ---------- The nurse's edits (Chart tab) ----------
 

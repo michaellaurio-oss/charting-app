@@ -131,6 +131,11 @@ data class ChartData(
     val missingCore: List<String>,
     val sources: Map<String, SourceInfo>,
 ) {
+    /** Values still marked Check (chart fields, medications, requests): each must be confirmed or fixed to sign. */
+    val checksLeft: Int
+        get() = (vitals + assessment + wounds.flatMap { it.fields } + teaching + other).count { it.uncertain && it.value != null } +
+            meds.count { it.uncertain } + recommendations.count { it.uncertain }
+
     val isEmpty: Boolean
         get() = vitals.all { it.value == null } && assessment.all { it.value == null } &&
             wounds.isEmpty() && meds.none { it.status != null }

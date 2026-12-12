@@ -113,6 +113,8 @@ fun VisitScreen(
     }
     // Signed visits open on the Chart tab; others on Dictate.
     var tab by rememberSaveable(visitId) { mutableIntStateOf(-1) }
+    val recState by recorder.state.collectAsState()
+    var signMessage by remember { mutableStateOf<String?>(null) }
     // The chart value whose popup is open (its path, e.g. "vitals.temp_f").
     var openKey by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -187,21 +189,42 @@ fun VisitScreen(
             }
             when (selected) {
                 0 -> DictateTab(b, repo, engine, samples, recorder, player, visitId, processing)
-                1 -> ChartTab(c, busy, hasLines = b.segments.isNotEmpty(), failed = b.segments.any { it.status == "failed" }) { key ->
-                    openKey = key
+                1 -> ChartTab(
+                    c, busy,
+                    hasLines = b.segments.isNotEmpty(),
+                    failed = b.segments.any { it.status == "failed" },
+                    recording = recState.active && recState.visitId == visitId,
+                    onSign = {
+                        scope.launch {
+                            val problem = withContext(Dispatchers.IO) { repo.signVisit(visitId) }
+                            signMessage = problem
+                            engine.refresh()
+                        }
+                    },
+                ) { key -> openKey = key }
+                else -> PhysicianTab(c) { item ->
+                    editChart { repo.saveEdit(visitId, "recommendations.$item", null, null, confirmed = true) }
                 }
-                else -> PhysicianTab(c)
             }
         }
     }
 
+    signMessage?.let { m ->
+        AlertDialog(
+            onDismissRequest = { signMessage = null },
+            title = { Text("Not signed") },
+            text = { Text(m) },
+            confirmButton = { TextButton(onClick = { signMessage = null }) { Text("OK") } },
+        )
+    }
     val chartNow = bundle?.chart
     val key = openKey
     if (key != null && chartNow != null) {
         val field = (chartNow.vitals + chartNow.assessment + chartNow.wounds.flatMap { it.fields } +
             chartNow.teaching + chartNow.other).firstOrNull { it.sourceKey == key }
         val src = chartNow.sources[key]
-        if (field == null && src == null) {
+        val med = chartNow.meds.firstOrNull { key.equals("medications.${it.name}", ignoreCase = true) || key == it.sourceKey }
+        if (field == null && src == null && med == null) {
             openKey = null
         } else {
             SourceDialog(
@@ -213,7 +236,14 @@ fun VisitScreen(
                 player = player,
                 visitId = visitId,
                 onSave = { value -> editChart { repo.saveEdit(visitId, key, value, field?.raw) } },
-                onConfirm = { editChart { repo.saveEdit(visitId, key, field?.raw, field?.raw, confirmed = true) } },
+                medCheck = chartNow.isDraft && med?.uncertain == true,
+                onConfirm = {
+                    if (field != null) {
+                        editChart { repo.saveEdit(visitId, key, field.raw, field.raw, confirmed = true) }
+                    } else if (med != null) {
+                        editChart { repo.saveEdit(visitId, "medications.${med.name}", null, null, confirmed = true) }
+                    }
+                },
                 onUndo = { editChart { repo.undoEdit(visitId, key) } },
             ) {
                 player.stop()
@@ -233,6 +263,7 @@ private fun SourceDialog(
     repo: Repository,
     player: ClipPlayer,
     visitId: Long,
+    medCheck: Boolean = false,
     onSave: (String) -> Unit,
     onConfirm: () -> Unit,
     onUndo: () -> Unit,
@@ -273,6 +304,7 @@ private fun SourceDialog(
                     if (field?.uncertain == true) TextButton(onClick = { onConfirm(); onClose() }) { Text("Looks right") }
                     TextButton(onClick = { editing = true }) { Text("Edit") }
                 }
+                medCheck -> TextButton(onClick = { onConfirm(); onClose() }) { Text("Looks right") }
             }
         },
         title = { Text(field?.label ?: com.laurio.charting.data.DraftChart.pretty(key)) },
@@ -832,7 +864,15 @@ private fun Pill(label: String, fg: Color, bg: Color, modifier: Modifier = Modif
 // ---------------- Chart tab ----------------
 
 @Composable
-private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, failed: Boolean, onSource: (String) -> Unit) {
+private fun ChartTab(
+    c: ChartData,
+    busy: Boolean,
+    hasLines: Boolean,
+    failed: Boolean,
+    recording: Boolean,
+    onSign: () -> Unit,
+    onSource: (String) -> Unit,
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -885,7 +925,7 @@ private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, failed: Boo
             }
         }
         if (c.isDraft) {
-            item { SignChecklist(c, busy, hasLines, failed) }
+            item { SignChecklist(c, busy, hasLines, failed, recording, onSign) }
         }
         c.signedAt?.let { s ->
             item {
@@ -900,8 +940,18 @@ private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, failed: Boo
 }
 
 @Composable
-private fun SignChecklist(c: ChartData, busy: Boolean, hasLines: Boolean, failed: Boolean) {
+private fun SignChecklist(
+    c: ChartData,
+    busy: Boolean,
+    hasLines: Boolean,
+    failed: Boolean,
+    recording: Boolean,
+    onSign: () -> Unit,
+) {
     val idOk = c.identity?.state == IdentityResult.State.OK
+    val checks = c.checksLeft
+    val canSign = idOk && hasLines && !busy && !failed && !recording && checks == 0
+    var confirm by remember { mutableStateOf(false) }
     SectionCard("Review and sign") {
         CheckLine(
             ok = idOk,
@@ -913,9 +963,10 @@ private fun SignChecklist(c: ChartData, busy: Boolean, hasLines: Boolean, failed
             },
         )
         CheckLine(
-            ok = hasLines && !busy,
-            warn = true,
+            ok = hasLines && !busy && !recording,
+            warn = false,
             text = when {
+                recording -> "Still recording: tap Stop on the Dictate tab"
                 !hasLines -> "Nothing dictated yet"
                 failed -> "Some lines not charted: tap Retry on the Dictate tab"
                 busy -> "Dictation still processing"
@@ -923,12 +974,45 @@ private fun SignChecklist(c: ChartData, busy: Boolean, hasLines: Boolean, failed
             },
         )
         CheckLine(
+            ok = checks == 0,
+            warn = false,
+            text = if (checks == 0) "Nothing left to check" else
+                "$checks value" + (if (checks == 1) "" else "s") + " marked Check: tap each to confirm (Looks right) or fix it",
+        )
+        CheckLine(
             ok = c.missingCore.isEmpty(),
             warn = true,
             text = if (c.missingCore.isEmpty()) "Core sections recorded" else "Not recorded: " + c.missingCore.joinToString(", "),
         )
-        Button(onClick = {}, enabled = false, modifier = Modifier.padding(top = 4.dp)) { Text("Sign visit note") }
-        Text("Signing arrives in Phase 5.", style = MaterialTheme.typography.bodySmall, color = Muted)
+        Button(onClick = { confirm = true }, enabled = canSign, modifier = Modifier.padding(top = 4.dp)) { Text("Sign visit note") }
+        Text(
+            if (canSign) "Signing locks the visit and deletes its recording. The transcript and chart are kept."
+            else "Clear the items marked ✕ to sign.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Muted,
+        )
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Sign this visit note?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("The chart becomes the record and can't be changed. The visit's audio recording is deleted.")
+                    if (c.missingCore.isNotEmpty()) {
+                        Text(
+                            "Not recorded: " + c.missingCore.joinToString(", ") + ". Sign anyway?",
+                            color = WarnAmber,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; onSign() }) { Text("Sign", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -1026,7 +1110,8 @@ private fun FieldRow(f: ChartField, c: ChartData, onSource: (String) -> Unit) {
 @Composable
 private fun MedRow(m: MedView, c: ChartData, onSource: (String) -> Unit) {
     val hasSource = m.sourceKey != null && c.sources.containsKey(m.sourceKey)
-    val rowModifier = if (hasSource) Modifier.clickable { onSource(m.sourceKey!!) } else Modifier
+    val tappable = hasSource || (c.isDraft && m.uncertain)
+    val rowModifier = if (tappable) Modifier.clickable { onSource(m.sourceKey ?: "medications.${m.name}") } else Modifier
     val (label, color) = when (m.status) {
         "taking" -> "Taking" to OkGreen
         "discrepancy" -> "Discrepancy" to AlertRed
@@ -1074,7 +1159,7 @@ private fun SourceDot() {
 // ---------------- Physician tab ----------------
 
 @Composable
-private fun PhysicianTab(c: ChartData) {
+private fun PhysicianTab(c: ChartData, onConfirm: (String) -> Unit) {
     val physician = c.header.physician ?: "the physician"
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1121,6 +1206,11 @@ private fun PhysicianTab(c: ChartData) {
                         }
                         r.details?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         r.rationale?.let { Text("Why: $it", style = MaterialTheme.typography.bodySmall, color = Muted) }
+                        if (r.uncertain && c.isDraft) {
+                            TextButton(onClick = { onConfirm(r.item) }, contentPadding = PaddingValues(0.dp)) {
+                                Text("Looks right")
+                            }
+                        }
                         if (r.missing.isNotEmpty()) {
                             Pill("Needs: " + r.missing.joinToString(", "), WarnAmber, WarnAmberBg)
                         }

@@ -204,7 +204,8 @@ object DraftChart {
                 sourceKey = key,
                 saidAs = m.str("said_as")?.takeUnless { isJustPartOf(it, name) },
                 abnormal = isAbnormal("medications.$name"),
-                uncertain = uncertain.any { it.equals("medications.$name", ignoreCase = true) },
+                uncertain = uncertain.any { it.equals("medications.$name", ignoreCase = true) } &&
+                    edits["medications.$name"]?.confirmed != true,
             )
         }
 
@@ -233,7 +234,8 @@ object DraftChart {
             val item = r.str("item") ?: return@mapNotNull null
             Recommendation(
                 item, r.str("details"), r.str("rationale"), r.optJSONArray("missing").strings(),
-                uncertain = uncertain.any { it.equals("recommendations.$item", ignoreCase = true) },
+                uncertain = uncertain.any { it.equals("recommendations.$item", ignoreCase = true) } &&
+                    edits["recommendations.$item"]?.confirmed != true,
             )
         }
 
@@ -289,7 +291,7 @@ object DraftChart {
     }
 
     /** True if two phrases share a meaningful word, e.g. "right calf" and "R posterior calf". */
-    private fun sharesWord(a: String, b: String): Boolean {
+    internal fun sharesWord(a: String, b: String): Boolean {
         val skip = setOf("right", "left", "the", "and", "of", "at", "on", "r", "l")
         fun words(s: String) = s.lowercase(Locale.US).split(Regex("[^a-z]+")).filter { it.length > 2 && it !in skip }.toSet()
         return words(a).intersect(words(b)).isNotEmpty()
