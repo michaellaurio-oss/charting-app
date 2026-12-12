@@ -135,6 +135,9 @@ class DictationEngine(
         }
     }
 
+    /** Tells open screens to reload (e.g. after the nurse edits the chart). */
+    fun refresh() = tick()
+
     private fun tick() {
         _changes.update { it + 1 }   // atomic: two threads ticking at once must not lose a change
     }

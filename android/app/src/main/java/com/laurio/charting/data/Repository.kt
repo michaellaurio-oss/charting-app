@@ -154,7 +154,7 @@ class Repository(private val helper: ChartingDb) {
                 dims.joinToString(" × ") { num(it) } + " cm"
         }.firstOrNull()
 
-        val p = DraftChart.parts(json, lastWeight, previousWound)
+        val p = DraftChart.parts(json, lastWeight, previousWound, edits(visit.visitId))
         return ChartData(
             visit = visit,
             header = header,
@@ -334,6 +334,29 @@ class Repository(private val helper: ChartingDb) {
         (0 until a.length()).map { i -> a.getJSONObject(i).let { LineAudio.Piece(it.getString("t"), it.getLong("e")) } }
     }.getOrNull()
 
+    // ---------- The nurse's edits (Chart tab) ----------
+
+    fun edits(visitId: Long): Map<String, NurseEdit> =
+        db.rows("SELECT path, value, ai_value, confirmed, edited_at FROM chart_edit WHERE visit_id = ?", visitId) {
+            it.str("path")!! to NurseEdit(it.str("value"), it.str("ai_value"), it.int("confirmed") == 1, it.str("edited_at") ?: "")
+        }.toMap()
+
+    /** Saves the nurse's value for one field, replacing any earlier edit. [aiValue] is what the AI had charted. */
+    fun saveEdit(visitId: Long, path: String, value: String?, aiValue: String?, confirmed: Boolean = false) {
+        val status = db.rows("SELECT status FROM visit WHERE visit_id = ?", visitId) { it.str("status") }.firstOrNull()
+        if (status == null || status == "signed") return
+        db.execSQL(
+            """INSERT OR REPLACE INTO chart_edit (visit_id, path, value, ai_value, confirmed, edited_by, edited_at)
+               VALUES (?, ?, ?, ?, ?, (SELECT clinician_id FROM visit WHERE visit_id = ?), ?)""",
+            arrayOf<Any?>(visitId, path, value?.trim()?.ifBlank { null }, aiValue, if (confirmed) 1 else 0, visitId, nowIso()),
+        )
+    }
+
+    /** Removes the nurse's edit, so the AI's value shows again. */
+    fun undoEdit(visitId: Long, path: String) {
+        db.execSQL("DELETE FROM chart_edit WHERE visit_id = ? AND path = ?", arrayOf<Any?>(visitId, path))
+    }
+
     /** Words for the speech recognizer to expect on this visit: patient's name, physicians, medications on file. */
     fun biasingWords(visitId: Long): ArrayList<String> {
         val who = db.rows(
@@ -384,6 +407,7 @@ class Repository(private val helper: ChartingDb) {
             d.execSQL("DELETE FROM transcript_segment WHERE voice_note_id IN $notes", arrayOf<Any?>(visitId))
             d.execSQL("DELETE FROM voice_note WHERE visit_id = ?", arrayOf<Any?>(visitId))
             d.execSQL("DELETE FROM chart_draft WHERE visit_id = ?", arrayOf<Any?>(visitId))
+            d.execSQL("DELETE FROM chart_edit WHERE visit_id = ?", arrayOf<Any?>(visitId))
             d.setTransactionSuccessful()
             return true
         } finally {

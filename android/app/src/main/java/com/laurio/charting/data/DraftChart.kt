@@ -50,7 +50,12 @@ object DraftChart {
     /**
      * [json] is null when nothing has been charted yet. [lastWeight] and [previousWound] come from signed visits.
      */
-    fun parts(json: String?, lastWeight: LastWeight?, previousWound: String?): Parts {
+    fun parts(
+        json: String?,
+        lastWeight: LastWeight?,
+        previousWound: String?,
+        edits: Map<String, NurseEdit> = emptyMap(),
+    ): Parts {
         val c = json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
         val uncertain = c.optJSONArray("uncertain").strings().toSet()
         val abnormal = c.optJSONArray("abnormal").strings().map { it.lowercase(Locale.US) }.toSet()
@@ -72,6 +77,31 @@ object DraftChart {
         }
 
         fun group(name: String) = c.optJSONObject(name) ?: JSONObject()
+
+        // The nurse's edits win over the AI. "Looks right" keeps the AI's value and clears its Check;
+        // an edit replaces the value and shows what the AI had charted.
+        fun withEdit(ai: ChartField, path: String, unit: String? = null, extraNote: String? = null): ChartField {
+            val e = edits[path] ?: return ai
+            if (e.confirmed) {
+                return ai.copy(
+                    uncertain = false,
+                    edited = true,
+                    note = listOfNotNull(extraNote, "Confirmed by nurse").joinToString(" · "),
+                )
+            }
+            val shown = e.value?.let { if (unit != null && looksNumeric(it)) "$it $unit" else it }
+            return ai.copy(
+                value = shown,
+                raw = e.value,
+                abnormal = false,   // the AI's red flag was judged on its own value, not this one
+                uncertain = false,
+                edited = true,
+                note = listOfNotNull(
+                    extraNote,
+                    "Edited by nurse" + (ai.value?.let { " (AI charted $it)" } ?: ""),
+                ).joinToString(" · "),
+            )
+        }
         fun isAbnormal(path: String) = path.lowercase(Locale.US) in abnormal
 
         // A value with no matching words in the dictation is still shown, but marked Check with a note,
@@ -82,14 +112,16 @@ object DraftChart {
             val path = "$groupName.$key"
             val unsourced = value != null && !sources.containsKey(path)
             val notes = listOfNotNull(extraNote, if (unsourced) NO_SOURCE else null)
-            return ChartField(
+            val ai = ChartField(
                 label = label,
                 value = value,
                 note = notes.joinToString(" · ").ifBlank { null },
                 abnormal = value != null && isAbnormal(path),
                 sourceKey = path,
                 uncertain = value != null && (path in uncertain || unsourced),
+                raw = raw,
             )
+            return withEdit(ai, path, unit, extraNote)
         }
 
         val priorValues = c.optJSONObject("prior_values") ?: JSONObject()
@@ -98,7 +130,8 @@ object DraftChart {
             if (k != "weight_lb") return@map field("vitals", k, l, UNITS[k], extraNote = note)
 
             // Weight: the change is calculated by the app from the last signed weight, not taken from the AI.
-            val now = group("vitals").str(k)?.toDoubleOrNull()
+            // A nurse's edit to the weight is the weight the change is calculated from.
+            val now = (edits["vitals.$k"]?.takeIf { !it.confirmed }?.value ?: group("vitals").str(k))?.toDoubleOrNull()
             val saidPrior = priorValues.str(k)?.toDoubleOrNull()
             var flagWeight = false
             var conflict = false
@@ -128,7 +161,7 @@ object DraftChart {
             f.copy(
                 // With a record to compare against, red comes only from the app's own calculation.
                 abnormal = if (lastWeight != null) flagWeight && f.value != null else f.abnormal,
-                uncertain = f.uncertain || (conflict && f.value != null),
+                uncertain = !f.edited && (f.uncertain || (conflict && f.value != null)),
             )
         }
         val assessment = Repository.BODY_SYSTEMS.map { (k, l) -> field("assessment", k, l) }
@@ -181,8 +214,10 @@ object DraftChart {
             field("teaching", "teach_back", "Teach-back"),
         )
         val other = listOfNotNull(
-            c.str("homebound")?.let { ChartField("Homebound", it, sourceKey = "homebound") },
-            c.str("home_safety")?.let { ChartField("Home safety", it, sourceKey = "home_safety") },
+            withEdit(ChartField("Homebound", c.str("homebound"), sourceKey = "homebound", raw = c.str("homebound")), "homebound")
+                .takeIf { it.value != null },
+            withEdit(ChartField("Home safety", c.str("home_safety"), sourceKey = "home_safety", raw = c.str("home_safety")), "home_safety")
+                .takeIf { it.value != null },
         )
 
         val corrections = c.optJSONArray("corrections").objects().map { x ->
@@ -203,7 +238,8 @@ object DraftChart {
         }
 
         // Sign checklist: a value only counts when the dictation backs it (no copied vitals, no guesses).
-        fun recorded(f: ChartField): Boolean = f.value != null && f.sourceKey != null && sources.containsKey(f.sourceKey)
+        fun recorded(f: ChartField): Boolean =
+            f.value != null && (f.edited || (f.sourceKey != null && sources.containsKey(f.sourceKey)))
         fun vital(label: String) = vitals.first { it.label == label }
         fun system(label: String) = assessment.first { it.label == label }
         val missing = buildList {

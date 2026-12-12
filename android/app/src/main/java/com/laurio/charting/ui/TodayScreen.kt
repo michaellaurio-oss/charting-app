@@ -92,7 +92,7 @@ fun TodayScreen(repo: Repository, onOpenVisit: (Long) -> Unit) {
             }
             item {
                 Text(
-                    "Prototype, version 2 (phase 4.11). Fictional patients only.",
+                    "Prototype, version 2 (phase 5.1.1). Fictional patients only.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                     modifier = Modifier.padding(top = 12.dp),

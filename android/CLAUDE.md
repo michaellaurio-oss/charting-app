@@ -250,3 +250,25 @@ install steps plainly and prefer doing things over telling him to.
   medications on file with brand names, common charting terms; `Repository.biasingWords`. Untested whether his
   phone's on-device recognizer honors it.
 - `Charting App Test Scripts.docx` now lives in android/ beside `Sample Visit Scripts.docx` (he wants test docs in one folder). Rewritten 12/11 for the phone: each test self-contained (repeats its identity line), Record/Stop, Clear visit, typed member number; Test 5 sets up its own findings.
+
+## Phase 5 begins (2026-12-12)
+
+- Biasing test (4.11, Rosa 12/12): modest gains on everyday words (Rosa, Pulse, resp, serous, last dose, fasting,
+  a clean member number) but not on drug names (still "love knocks", "Lent us"); new slips ("admin" for abdomen,
+  "stand by Isis"). Kept; Phase 6 medical speech is the fix for drug names. A background voice ("Both his parents
+  were there") was transcribed into a line: he had earbuds in, but the app recorded from the phone's mic.
+- 5.0: earbud mic. `VisitRecorder.routeToHeadset` picks a Bluetooth SCO/LE headset from
+  availableCommunicationDevices, sets MODE_IN_COMMUNICATION + setCommunicationDevice, records with
+  VOICE_COMMUNICATION and setPreferredDevice; released at stop or fallback. The panel shows "Mic: phone" or
+  "Mic: earbuds (name)", following routing changes (so a disconnect mid-visit shows the switch to the phone).
+  MODIFY_AUDIO_SETTINGS added. Untested: SCO audio quality vs the phone mic for recognition.
+- Earbud test: panel showed "Mic: earbuds", TV not transcribed (quieter than before), word accuracy about even.
+- 5.1 hand edits. DB version 4 (`upgrade_4.sql`): `chart_edit(visit_id, path, value, ai_value, confirmed,
+  edited_by, edited_at)`, one row per field, laid over the AI draft by `DraftChart.withEdit`, so dictation and
+  Re-chart never overwrite it. Edit: value replaced, red flag dropped (it was judged on the AI's value), Check
+  cleared, note "Edited by nurse (AI charted X)", blue "Edited" pill. "Looks right": AI value kept, Check cleared,
+  note "Confirmed by nurse". Weight change and +2 lb red use the edited weight. Edited values count on the sign
+  checklist. Clear visit deletes edits. Chart tab: every value on an unsigned visit is tappable; the popup has
+  Edit, Looks right (Check only), Undo edit, plus the source and Hear it; a blank opens straight into editing.
+  Not editable yet: medications, physician requests, identity, wound title.
+- 5.1.1 (his question): `ui/FieldInput.kt` shapes each edit box: number pad and digits only for heart rate, resp, temp, SpO2, weight, glucose, pain, wound L/W/D, with typo ranges (not clinical limits) that disable Save; BP as two boxes (top must exceed bottom); free text for the rest.

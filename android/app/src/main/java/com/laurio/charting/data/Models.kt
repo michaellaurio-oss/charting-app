@@ -55,6 +55,18 @@ data class ChartField(
     val sourceKey: String? = null,
     /** The AI marked it as possibly misheard or ambiguous: shown with a "Check" tag. */
     val uncertain: Boolean = false,
+    /** The value without its unit, as stored (what an edit box starts with). */
+    val raw: String? = null,
+    /** The nurse edited or confirmed it on the Chart tab. */
+    val edited: Boolean = false,
+)
+
+/** A nurse's edit to one chart value (table chart_edit). */
+data class NurseEdit(
+    val value: String?,
+    val aiValue: String?,
+    val confirmed: Boolean,
+    val editedAt: String,
 )
 
 data class WoundView(

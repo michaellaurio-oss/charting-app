@@ -88,6 +88,8 @@ import com.laurio.charting.data.AudioClip
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -111,7 +113,16 @@ fun VisitScreen(
     }
     // Signed visits open on the Chart tab; others on Dictate.
     var tab by rememberSaveable(visitId) { mutableIntStateOf(-1) }
-    var openSource by remember { mutableStateOf<Pair<String, SourceInfo>?>(null) }
+    // The chart value whose popup is open (its path, e.g. "vitals.temp_f").
+    var openKey by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    /** Runs a chart edit off the main thread, then reloads the screen. */
+    fun editChart(block: () -> Unit) {
+        scope.launch {
+            withContext(Dispatchers.IO) { block() }
+            engine.refresh()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -177,18 +188,37 @@ fun VisitScreen(
             when (selected) {
                 0 -> DictateTab(b, repo, engine, samples, recorder, player, visitId, processing)
                 1 -> ChartTab(c, busy, hasLines = b.segments.isNotEmpty(), failed = b.segments.any { it.status == "failed" }) { key ->
-                    c.sources[key]?.let { openSource = key to it }
+                    openKey = key
                 }
                 else -> PhysicianTab(c)
             }
         }
     }
 
-    openSource?.let { (key, src) ->
-        val isDraft = bundle?.chart?.isDraft == true
-        SourceDialog(key, src, isDraft, repo, player, visitId) {
-            player.stop()
-            openSource = null
+    val chartNow = bundle?.chart
+    val key = openKey
+    if (key != null && chartNow != null) {
+        val field = (chartNow.vitals + chartNow.assessment + chartNow.wounds.flatMap { it.fields } +
+            chartNow.teaching + chartNow.other).firstOrNull { it.sourceKey == key }
+        val src = chartNow.sources[key]
+        if (field == null && src == null) {
+            openKey = null
+        } else {
+            SourceDialog(
+                key = key,
+                src = src,
+                field = field,
+                isDraft = chartNow.isDraft,
+                repo = repo,
+                player = player,
+                visitId = visitId,
+                onSave = { value -> editChart { repo.saveEdit(visitId, key, value, field?.raw) } },
+                onConfirm = { editChart { repo.saveEdit(visitId, key, field?.raw, field?.raw, confirmed = true) } },
+                onUndo = { editChart { repo.undoEdit(visitId, key) } },
+            ) {
+                player.stop()
+                openKey = null
+            }
         }
     }
 }
@@ -197,24 +227,78 @@ fun VisitScreen(
 @Composable
 private fun SourceDialog(
     key: String,
-    src: SourceInfo,
+    src: SourceInfo?,
+    field: ChartField?,
     isDraft: Boolean,
     repo: Repository,
     player: ClipPlayer,
     visitId: Long,
+    onSave: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onUndo: () -> Unit,
     onClose: () -> Unit,
 ) {
+    // Only values on a visit not signed yet can be changed, and only chart fields (not medications).
+    val editable = isDraft && field != null
+    var editing by remember(key) { mutableStateOf(src == null && editable && field?.value == null) }
+    var typed by remember(key) { mutableStateOf(field?.raw ?: "") }
     // null while looking; Pair(true, clip) once looked (clip null when there's no recording).
-    val found by produceState<Pair<Boolean, AudioClip?>?>(initialValue = null, key, src.said) {
-        value = true to withContext(Dispatchers.IO) { if (isDraft) repo.audioClip(visitId, src.said) else null }
+    val found by produceState<Pair<Boolean, AudioClip?>?>(initialValue = null, key, src?.said) {
+        value = true to withContext(Dispatchers.IO) {
+            if (isDraft && src != null) repo.audioClip(visitId, src.said) else null
+        }
     }
     val playing by player.playingKey.collectAsState()
     AlertDialog(
         onDismissRequest = onClose,
-        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
-        title = { Text("Source: " + com.laurio.charting.data.DraftChart.pretty(key)) },
+        confirmButton = {
+            if (editing) {
+                // An empty blood pressure ("/") means the nurse cleared it.
+                val cleaned = if (typed.trim() == "/") "" else typed.trim()
+                TextButton(
+                    onClick = { onSave(cleaned); editing = false; onClose() },
+                    enabled = FieldInput.problem(key, cleaned) == null,
+                ) { Text("Save") }
+            } else {
+                TextButton(onClick = onClose) { Text("Close") }
+            }
+        },
+        dismissButton = {
+            when {
+                editing -> TextButton(onClick = { if (src == null && field?.value == null) onClose() else editing = false }) {
+                    Text("Cancel")
+                }
+                editable -> Row {
+                    if (field?.edited == true) TextButton(onClick = { onUndo(); onClose() }) { Text("Undo edit") }
+                    if (field?.uncertain == true) TextButton(onClick = { onConfirm(); onClose() }) { Text("Looks right") }
+                    TextButton(onClick = { editing = true }) { Text("Edit") }
+                }
+            }
+        },
+        title = { Text(field?.label ?: com.laurio.charting.data.DraftChart.pretty(key)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                if (editing) {
+                    ValueEditor(key, typed) { typed = it }
+                    Text(
+                        "Your edit is marked \"Edited by nurse\" and keeps what the AI charted. " +
+                            "New dictation and Re-chart won't change it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                }
+                field?.let { f ->
+                    if (!editing && f.edited) {
+                        Text(f.note ?: "Edited by nurse", style = MaterialTheme.typography.bodySmall, color = Blue)
+                    }
+                }
+                if (src == null) {
+                    if (!editing) Text("Not from this visit's dictation.", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    return@Column
+                }
                 Text("What was said", style = MaterialTheme.typography.labelMedium, color = Muted)
                 Text(
                     "“${src.said}”",
@@ -632,6 +716,7 @@ private fun MicPanel(
                             style = MaterialTheme.typography.bodySmall,
                         )
                         rec.mode?.let { Text(it.label, color = Muted, style = MaterialTheme.typography.labelSmall) }
+                        rec.mic?.let { Text("Mic: $it", color = Muted, style = MaterialTheme.typography.labelSmall) }
                         Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0xFFE5E7EB), RoundedCornerShape(2.dp))) {
                             Box(
                                 Modifier.fillMaxWidth(rec.level.coerceIn(0f, 1f)).height(4.dp)
@@ -763,7 +848,10 @@ private fun ChartTab(c: ChartData, busy: Boolean, hasLines: Boolean, failed: Boo
             item {
                 Text(
                     "Values with a blue dot came from dictation. Tap one to see what was said." +
-                        if (c.isDraft) " Check means possibly misheard or not found in the dictation. Red means outside normal limits or concerning." else "",
+                        if (c.isDraft) {
+                            " Check means possibly misheard or not found in the dictation. Red means outside normal " +
+                                "limits or concerning. Tap any value to fix it, or a blank to fill it in."
+                        } else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                 )
@@ -909,11 +997,14 @@ private fun PatientCard(c: ChartData) {
 @Composable
 private fun FieldRow(f: ChartField, c: ChartData, onSource: (String) -> Unit) {
     val hasSource = f.sourceKey != null && c.sources.containsKey(f.sourceKey)
-    val rowModifier = if (hasSource) Modifier.clickable { onSource(f.sourceKey!!) } else Modifier
+    // On a visit not signed yet every value can be tapped: to hear it, fix it, or fill in a blank.
+    val tappable = hasSource || (c.isDraft && f.sourceKey != null)
+    val rowModifier = if (tappable) Modifier.clickable { onSource(f.sourceKey!!) } else Modifier
     Row(rowModifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
         Column(Modifier.width(130.dp)) {
             Text(f.label, style = MaterialTheme.typography.bodyMedium, color = Muted)
             if (f.uncertain && f.value != null) Pill("Check", WarnAmber, WarnAmberBg)
+            if (f.edited) Pill("Edited", Blue, SourceBg)
         }
         Column(Modifier.weight(1f)) {
             Text(

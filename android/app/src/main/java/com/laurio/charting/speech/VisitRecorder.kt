@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
@@ -66,6 +68,7 @@ class VisitRecorder(
         val level: Float = 0f,            // 0..1, how loud the microphone is
         val startedAtMs: Long = 0L,       // SystemClock.elapsedRealtime() at Record
         val lines: Int = 0,
+        val mic: String? = null,          // which microphone is recording: "phone" or the headset's name
         val message: String? = null,
     ) {
         val active: Boolean get() = phase != Phase.IDLE
@@ -155,19 +158,65 @@ class VisitRecorder(
         Mode.GOOGLE_MIC -> null
     }
 
+    // ---------------- Headset microphone ----------------
+    // Android gives apps the phone's own mic unless they ask for a Bluetooth headset's, the way calls do.
+    // An earbud mic hears mostly the nurse and much less of the room (TV, family talking).
+
+    private val audioManager: AudioManager = context.getSystemService(AudioManager::class.java)
+    private var usingHeadset = false
+
+    /** Routes recording to a connected Bluetooth headset if there is one; returns its input device. */
+    private fun routeToHeadset(): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        return try {
+            val dev = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            } ?: return null
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (!audioManager.setCommunicationDevice(dev)) {
+                audioManager.mode = AudioManager.MODE_NORMAL
+                return null
+            }
+            usingHeadset = true
+            audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == dev.type } ?: dev
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun releaseHeadset() {
+        if (!usingHeadset) return
+        usingHeadset = false
+        if (Build.VERSION.SDK_INT >= 31) runCatching { audioManager.clearCommunicationDevice() }
+        runCatching { audioManager.mode = AudioManager.MODE_NORMAL }
+    }
+
+    private fun micName(d: AudioDeviceInfo?): String = when (d?.type) {
+        null -> "phone"
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "phone"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET ->
+            "earbuds" + (d.productName?.toString()?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET -> "wired headset"
+        else -> "phone"
+    }
+
     private fun startMode(m: Mode, visitId: Long) {
         mode = m
         modeWorked = false
         errorsInARow = 0
         if (m.ownAudio) {
             if (capture == null) {
-                val c = Capture.open(audioFile(visitId))
+                val headset = routeToHeadset()
+                val c = Capture.open(audioFile(visitId), headset)
                 if (c == null) {
+                    releaseHeadset()
                     fallBack("The microphone couldn't be opened for saving audio.")
                     return
                 }
                 capture = c
                 c.start { level -> _state.update { it.copy(level = level) } }
+                // The headset link takes a moment; the mic shown follows wherever Android actually routes it.
+                c.onRouting(main) { d -> _state.update { it.copy(mic = micName(d)) } }
             }
         } else {
             stopCapture()   // the recognizer opens the microphone itself
@@ -381,6 +430,7 @@ class VisitRecorder(
         val c = capture ?: return
         capture = null
         c.stopAndJoin()
+        releaseHeadset()
         if (c.lines == 0) c.file.delete()   // nothing was charted from it, so there's nothing to keep
     }
 
@@ -490,6 +540,15 @@ private class Capture private constructor(
 
     fun positionMs(): Long = bytes * 1000 / (RATE * 2)
 
+    /** Reports the microphone actually recording now, and again whenever Android re-routes it. */
+    fun onRouting(handler: android.os.Handler, listener: (AudioDeviceInfo?) -> Unit) {
+        listener(record.routedDevice)
+        record.addOnRoutingChangedListener(
+            android.media.AudioRouting.OnRoutingChangedListener { r -> listener(r.routedDevice) },
+            handler,
+        )
+    }
+
     fun start(onLevel: (Float) -> Unit) {
         running = true
         record.startRecording()
@@ -598,12 +657,19 @@ private class Capture private constructor(
         private const val PENDING_MAX = 15        // 1.5 s held between sessions
         private val END = ByteArray(0)
 
-        fun open(file: File): Capture? {
+        /** [headset]: a Bluetooth headset input already routed for recording, or null for the phone's mic. */
+        fun open(file: File, headset: AudioDeviceInfo? = null): Capture? {
             val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             if (min <= 0) return null
+            // A headset mic is reached through the communication path (as on a call), which also suppresses noise.
+            val source = if (headset != null) {
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            } else {
+                MediaRecorder.AudioSource.VOICE_RECOGNITION
+            }
             val rec = try {
                 AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
+                    source, RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE * 2),
                 )
             } catch (e: SecurityException) {
@@ -615,6 +681,7 @@ private class Capture private constructor(
                 rec.release()
                 return null
             }
+            if (headset != null) rec.setPreferredDevice(headset)
             val raf = try {
                 file.parentFile?.mkdirs()
                 RandomAccessFile(file, "rw").apply {
