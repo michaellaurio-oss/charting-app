@@ -69,6 +69,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -202,7 +204,7 @@ fun VisitScreen(
                         }
                     },
                 ) { key -> openKey = key }
-                else -> PhysicianTab(c) { item ->
+                else -> PhysicianTab(c, b.message, repo, engine, visitId) { item ->
                     editChart { repo.saveEdit(visitId, "recommendations.$item", null, null, confirmed = true) }
                 }
             }
@@ -457,9 +459,11 @@ private fun DictateTab(
                     )
                     OutlinedTextField(
                         value = typed,
-                        onValueChange = { typed = it },
+                        // Member numbers are capitals: open the keyboard in caps, and convert anything typed lowercase.
+                        onValueChange = { typed = it.uppercase() },
                         singleLine = true,
                         placeholder = { Text("e.g. MBR-5520-1187") },
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -595,6 +599,7 @@ private fun DictateTab(
                     onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("Or type a line here.") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     minLines = 2,
                     maxLines = 5,
                 )
@@ -977,7 +982,7 @@ private fun SignChecklist(
             ok = checks == 0,
             warn = false,
             text = if (checks == 0) "Nothing left to check" else
-                "$checks value" + (if (checks == 1) "" else "s") + " marked Check: tap each to confirm (Looks right) or fix it",
+                "Marked Check: " + c.checkList.joinToString(", ") + ". Tap each to confirm (Looks right) or fix it.",
         )
         CheckLine(
             ok = c.missingCore.isEmpty(),
@@ -1159,10 +1164,111 @@ private fun SourceDot() {
 // ---------------- Physician tab ----------------
 
 @Composable
-private fun PhysicianTab(c: ChartData, onConfirm: (String) -> Unit) {
+private fun PhysicianTab(
+    c: ChartData,
+    msg: com.laurio.charting.data.MessageView?,
+    repo: Repository,
+    engine: DictationEngine,
+    visitId: Long,
+    onConfirm: (String) -> Unit,
+) {
     val physician = c.header.physician ?: "the physician"
+    val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var text by rememberSaveable(visitId) { mutableStateOf(msg?.text ?: "") }
+    // A reload that changes the saved text (rebuild, confirm) replaces what's in the box.
+    LaunchedEffect(msg?.text) { msg?.let { text = it.text } }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<Pair<com.laurio.charting.ai.Reconcile.Result, Boolean>?>(null) }  // result, share?
+    var toRemove by remember { mutableStateOf<com.laurio.charting.data.Recommendation?>(null) }
+    var editing by remember { mutableStateOf<com.laurio.charting.data.Recommendation?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    val patientMeds by produceState(emptyList<String>(), visitId) {
+        value = withContext(Dispatchers.IO) { repo.patientMedNames(visitId) }
+    }
+    // A drug name that couldn't be checked offline is checked again when the tab opens.
+    val offline = c.recommendations.count { it.rx == "offline" }
+    LaunchedEffect(visitId, offline) {
+        if (offline > 0) {
+            withContext(Dispatchers.IO) { repo.recheckDrugs(visitId) }
+            engine.refresh()
+        }
+    }
+    fun saveForm(r: com.laurio.charting.data.Recommendation?, form: org.json.JSONObject) {
+        checking = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { repo.saveRequestForm(visitId, r, form) }
+            } finally {
+                checking = false
+            }
+            engine.refresh()
+        }
+    }
+    // Once the physician has seen the requests, taking one off is a withdrawal the next message mentions.
+    val sentAlready = msg?.sentAt != null
+    fun removal(block: () -> Unit) {
+        scope.launch {
+            withContext(Dispatchers.IO) { block() }
+            engine.refresh()
+        }
+    }
+
+    fun hand(share: Boolean, t: String) {
+        if (share) {
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_TEXT, t)
+            }
+            val teams = android.content.Intent(send).setPackage("com.microsoft.teams")
+            try {
+                context.startActivity(teams)
+            } catch (e: android.content.ActivityNotFoundException) {
+                context.startActivity(android.content.Intent.createChooser(send, "Send the message"))
+            }
+            note = "Shared. Send it in Teams, then tap Mark as sent."
+        } else {
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString(t))
+            note = "Copied. Paste it into Teams, send it, then tap Mark as sent."
+        }
+    }
+
+    /** Update & Copy, or Share: if her edits might change the requests, Claude checks them first. */
+    fun send(share: Boolean) {
+        val m = msg ?: return
+        error = null
+        note = null
+        val t = text
+        if (t == m.base) {
+            scope.launch {
+                withContext(Dispatchers.IO) { repo.markCopied(visitId, t) }
+                hand(share, t)
+                engine.refresh()
+            }
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { engine.reconcile(c.recommendations, m.base, t) }
+                pending = result to share
+            } catch (e: com.laurio.charting.ai.ClaudeClient.ApiException) {
+                // No key, no network, busy: say which, as charting does.
+                error = "Your edits couldn't be checked. " + e.userMessage
+            } catch (e: Exception) {
+                error = "Your edits couldn't be checked (${e.javaClass.simpleName}). Tap the button again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().imePadding(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1203,28 +1309,218 @@ private fun PhysicianTab(c: ChartData, onConfirm: (String) -> Unit) {
                                 Spacer(Modifier.width(8.dp))
                                 Pill("Check", WarnAmber, WarnAmberBg)
                             }
+                            if (r.edited || r.addedByNurse) {
+                                Spacer(Modifier.width(8.dp))
+                                Pill(if (r.addedByNurse) "Added by nurse" else "Edited", Blue, SourceBg)
+                            }
                         }
                         r.details?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         r.rationale?.let { Text("Why: $it", style = MaterialTheme.typography.bodySmall, color = Muted) }
-                        if (r.uncertain && c.isDraft) {
-                            TextButton(onClick = { onConfirm(r.item) }, contentPadding = PaddingValues(0.dp)) {
-                                Text("Looks right")
-                            }
+                        if (r.uncertain) {
+                            r.question?.let { Text("Question: $it", style = MaterialTheme.typography.bodySmall, color = WarnAmber) }
                         }
                         if (r.missing.isNotEmpty()) {
                             Pill("Needs: " + r.missing.joinToString(", "), WarnAmber, WarnAmberBg)
+                        }
+                        r.aiText?.let { Text("AI charted: $it", style = MaterialTheme.typography.bodySmall, color = Muted) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            if (r.suggestion != null && c.isDraft) {
+                                TextButton(
+                                    onClick = { removal { repo.useSuggestion(visitId, r) } },
+                                    contentPadding = PaddingValues(0.dp),
+                                ) { Text("Use \"${r.suggestion}\"") }
+                            }
+                            // A request with no drug named can't be confirmed as is: it has to be fixed (Edit) or removed.
+                            val noDrug = r.item.startsWith("Unidentified", ignoreCase = true) ||
+                                r.missing.any { it.contains("drug name", ignoreCase = true) || it.contains("which drug", ignoreCase = true) }
+                            if (r.uncertain && c.isDraft && !noDrug) {
+                                TextButton(
+                                    onClick = {
+                                        if (r.edited || r.addedByNurse) removal { repo.confirmDrug(visitId, r) } else onConfirm(r.item)
+                                    },
+                                    contentPadding = PaddingValues(0.dp),
+                                ) { Text("Looks right") }
+                            }
+                            if (c.isDraft) {
+                                TextButton(onClick = { editing = r }, contentPadding = PaddingValues(0.dp)) { Text("Edit") }
+                            }
+                            if (r.edited && c.isDraft) {
+                                TextButton(
+                                    onClick = { removal { repo.undoRequestEdit(visitId, r.key) } },
+                                    contentPadding = PaddingValues(0.dp),
+                                ) { Text("Undo edit") }
+                            }
+                            TextButton(onClick = { toRemove = r }, contentPadding = PaddingValues(0.dp)) {
+                                Text(if (sentAlready) "Withdraw" else "Remove", color = AlertRed)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (c.isDraft) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = { adding = true }, enabled = !checking) { Text("+ Add request") }
+                    if (checking) Text("Checking the drug name…", style = MaterialTheme.typography.bodySmall, color = Muted)
+                }
+            }
+        }
+        if (c.removedRequests.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Removed (${c.removedRequests.size})", style = MaterialTheme.typography.labelMedium, color = Muted)
+                    c.removedRequests.forEach { gone ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(gone.name, color = Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { removal { repo.restoreRequest(visitId, gone.key) } }) { Text("Undo") }
+                        }
+                    }
+                }
+            }
+        }
+        if (msg != null) {
+            if (msg.stale) {
+                item {
+                    Notice("You dictated changes since editing this message.", WarnAmber, WarnAmberBg, "Rebuild") {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { repo.rebuildMessage(visitId) }
+                            engine.refresh()
                         }
                     }
                 }
             }
             item {
-                Text(
-                    "The message to $physician, Update & Copy and Share to Teams arrive in Phase 5.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Message to $physician (Teams)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Navy,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val shown = if (text != msg.text) "draft" else msg.status
+                        when (shown) {
+                            "sent" -> Pill("Sent " + Repository.fmtTime(msg.sentAt) + " · awaiting physician", OkGreen, OkGreenBg)
+                            "copied" -> Pill("Copied · not marked sent", WarnAmber, WarnAmberBg)
+                            else -> Pill(if (text != msg.base) "Draft · edited" else "Draft · not sent", Muted, Color(0xFFF1F2F4))
+                        }
+                    }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { v ->
+                            text = v
+                            val ai = msg.aiBuilt
+                            scope.launch { withContext(Dispatchers.IO) { repo.saveMessageText(visitId, v, ai) } }
+                            if (note != null) note = if (msg.status != "draft") "Edited after copying. Copy again before sending." else null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 6,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    )
+                    // A request still marked Check could carry a misheard word or a dose that doesn't fit: confirm first.
+                    val unchecked = c.recommendations.any { it.uncertain }
+                    if (unchecked) {
+                        Text(
+                            "Confirm or fix the requests marked Check first.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarnAmber,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { send(share = false) }, enabled = !busy && text.isNotBlank() && !unchecked) {
+                            Text(if (busy) "Checking your edits…" else "Update & Copy")
+                        }
+                        OutlinedButton(onClick = { send(share = true) }, enabled = !busy && text.isNotBlank() && !unchecked) {
+                            Text("Share to Teams")
+                        }
+                    }
+                    if (msg.status == "copied" && text == msg.text) {
+                        OutlinedButton(enabled = !unchecked, onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { repo.markSent(visitId, text) }
+                                note = null
+                                engine.refresh()
+                            }
+                        }) { Text("Mark as sent") }
+                    }
+                    note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Muted) }
+                    error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = AlertRed) }
+                }
             }
         }
+    }
+
+    editing?.let { r ->
+        // Her own form when she has edited or added it; otherwise a form filled from what the AI charted.
+        val start = (if (r.edited || r.addedByNurse) r.form?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } else null)
+            ?: com.laurio.charting.data.RequestForm.fromAi(r)
+        RequestFormDialog("Edit request", start, patientMeds, onDismiss = { editing = null }) { form ->
+            editing = null
+            saveForm(r, form)
+        }
+    }
+    if (adding) {
+        RequestFormDialog("Add request", null, patientMeds, onDismiss = { adding = false }) { form ->
+            adding = false
+            saveForm(null, form)
+        }
+    }
+
+    toRemove?.let { r ->
+        val item = r.item
+        AlertDialog(
+            onDismissRequest = { toRemove = null },
+            title = { Text((if (sentAlready) "Withdraw " else "Remove ") + item + "?") },
+            text = {
+                Text(
+                    if (sentAlready) {
+                        "${c.header.physician ?: "The physician"} already received this request. It comes off the list, " +
+                            "and your next message says it's no longer requested. Send that message to let them know."
+                    } else {
+                        "It comes off the requests and the message. It stays on record under Removed, where Undo puts it back."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    toRemove = null
+                    removal { repo.removeRequest(visitId, r.key, item) }
+                }) { Text(if (sentAlready) "Withdraw" else "Remove", color = AlertRed) }
+            },
+            dismissButton = { TextButton(onClick = { toRemove = null }) { Text("Cancel") } },
+        )
+    }
+
+    pending?.let { (res, share) ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Confirm changes to the requests") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    if (res.onlyWording) {
+                        Text("Your edits only changed wording. The requests stay the same.")
+                    }
+                    res.added.forEach { Text("Added: $it", color = OkGreen) }
+                    res.changed.forEach { Text("Changed: ${it.item}: ${it.from} → ${it.to}", color = Navy) }
+                    res.removed.forEach { Text("Removed: $it", color = AlertRed) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val t = text
+                    val m = msg
+                    pending = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            repo.confirmMessage(visitId, t, res.recommendations, res.summary(), m?.aiBuilt ?: "")
+                        }
+                        hand(share, t)
+                        engine.refresh()
+                    }
+                }) { Text(if (share) "Confirm and share" else "Confirm and copy") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Keep editing") } },
+        )
     }
 }

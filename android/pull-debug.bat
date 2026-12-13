@@ -14,7 +14,7 @@ echo === Copying the database ===
 "%ADB%" exec-out run-as %PKG% cat databases/charting.db-shm > debug\charting.db-shm 2>nul
 
 echo === Copying the recordings ===
-for /f "delims=" %%f in ('"%ADB%" exec-out run-as %PKG% ls files/audio') do (
+for /f "delims=" %%f in ('"%ADB%" exec-out run-as %PKG% ls -1 files/audio') do (
   echo   %%f
   "%ADB%" exec-out run-as %PKG% cat files/audio/%%f > "debug\%%f"
 )

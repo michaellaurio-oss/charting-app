@@ -92,7 +92,7 @@ fun TodayScreen(repo: Repository, onOpenVisit: (Long) -> Unit) {
             }
             item {
                 Text(
-                    "Prototype, version 2 (phase 5.2). Fictional patients only.",
+                    "Prototype, version 2 (phase 5.5.5). Fictional patients only.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                     modifier = Modifier.padding(top = 12.dp),
@@ -129,10 +129,33 @@ private fun VisitCard(v: VisitSummary, showDate: Boolean, onClick: () -> Unit) {
                     v.physician?.let { "Dr. $it" },
                 )
                 Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Muted)
+                // Under the details, so a long tag never squeezes the diagnosis.
+                RequestsChip(v)
             }
             StatusChip(v.status, inProgress = v.segmentCount > 0)
         }
     }
+}
+
+/** Whether the physician requests on a visit still need to be sent (a follow-up that's easy to forget). */
+@Composable
+private fun RequestsChip(v: VisitSummary) {
+    if (v.requests == 0) return
+    val sent = v.requestsSentAt
+    val (label, fg, bg) = if (sent != null) {
+        Triple("Requests sent " + Repository.fmtTime(sent), OkGreen, OkGreenBg)
+    } else {
+        Triple("Requests: not sent", WarnAmber, WarnAmberBg)
+    }
+    Text(
+        label,
+        color = fg,
+        style = MaterialTheme.typography.labelSmall,
+        modifier = Modifier
+            .padding(top = 6.dp)
+            .background(bg, RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
 }
 
 @Composable

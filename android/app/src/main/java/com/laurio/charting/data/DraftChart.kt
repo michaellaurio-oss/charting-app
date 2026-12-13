@@ -55,6 +55,7 @@ object DraftChart {
         lastWeight: LastWeight?,
         previousWound: String?,
         edits: Map<String, NurseEdit> = emptyMap(),
+        reviews: Map<String, String> = emptyMap(),
     ): Parts {
         val c = json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
         val uncertain = c.optJSONArray("uncertain").strings().toSet()
@@ -232,10 +233,18 @@ object DraftChart {
         }
         val recs = c.optJSONArray("recommendations").objects().mapNotNull { r ->
             val item = r.str("item") ?: return@mapNotNull null
+            // A misheard-word note from charting, plus the focused review's note if it found a problem.
+            val listed = uncertain.any { it.equals("recommendations.$item", ignoreCase = true) }
+            val question = listOfNotNull(r.str("question"), reviews[item.lowercase(Locale.US)])
+                .joinToString(" ").ifBlank { null }
+                ?: if (listed) "A word may have been misheard. Check what was said on the Dictate tab." else null
             Recommendation(
                 item, r.str("details"), r.str("rationale"), r.optJSONArray("missing").strings(),
-                uncertain = uncertain.any { it.equals("recommendations.$item", ignoreCase = true) } &&
+                uncertain = (question != null || listed) &&
                     edits["recommendations.$item"]?.confirmed != true,
+                question = question,
+                type = r.str("type"),
+                form = r.optJSONObject("form")?.toString(),
             )
         }
 

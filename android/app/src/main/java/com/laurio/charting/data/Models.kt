@@ -1,5 +1,7 @@
 package com.laurio.charting.data
 
+import java.util.Locale
+
 /** One row on the Today's visits screen. */
 data class VisitSummary(
     val visitId: Long,
@@ -13,6 +15,9 @@ data class VisitSummary(
     val primaryDx: String?,
     val physician: String?,
     val segmentCount: Int,
+    /** Physician requests on this visit (0 = none), and when the message about them was marked sent. */
+    val requests: Int = 0,
+    val requestsSentAt: String? = null,
 )
 
 data class TodayData(
@@ -96,7 +101,25 @@ data class Recommendation(
     val missing: List<String>,
     /** A word in it may have been misheard (e.g. "is needed" for "as needed"), so the nurse should check it. */
     val uncertain: Boolean = false,
+    /** Why it's marked Check: a corrected word, or a request that doesn't quite make sense as stated. */
+    val question: String? = null,
+    /** Stable name for this request's edit and removal: the item as first charted (or an id for one she added). */
+    val key: String = item.lowercase(Locale.US),
+    /** The nurse rewrote it on its card; [aiText] is what the AI had. */
+    val edited: Boolean = false,
+    val aiText: String? = null,
+    /** The nurse added it with "+ Add request" (not dictated). */
+    val addedByNurse: Boolean = false,
+    /** medication | equipment | services | other, and the form's fields as JSON (RequestForm). */
+    val type: String? = null,
+    val form: String? = null,
+    /** The drug-name check on a typed medication (RequestForm.rxQuestion), and its "Did you mean" name. */
+    val rx: String? = null,
+    val suggestion: String? = null,
 )
+
+/** A request the nurse took off the list: [key] for Undo, [name] as it read when removed. */
+data class RemovedRequest(val key: String, val name: String)
 
 /** Result of the on-phone identity check (ported from version 1's identityStatus). */
 data class IdentityResult(
@@ -130,11 +153,21 @@ data class ChartData(
     /** Core items not recorded yet (sign checklist). */
     val missingCore: List<String>,
     val sources: Map<String, SourceInfo>,
+    /** The requests as the AI charted them (drafts only), before any edits made through the message. */
+    val aiRecommendations: List<Recommendation>? = null,
+    /** Requests the nurse removed (kept on record; Undo puts them back). */
+    val removedRequests: List<RemovedRequest> = emptyList(),
 ) {
     /** Values still marked Check (chart fields, medications, requests): each must be confirmed or fixed to sign. */
     val checksLeft: Int
-        get() = (vitals + assessment + wounds.flatMap { it.fields } + teaching + other).count { it.uncertain && it.value != null } +
-            meds.count { it.uncertain } + recommendations.count { it.uncertain }
+        get() = checkList.size
+
+    /** Each value still marked Check, named with where to find it, for the sign checklist. */
+    val checkList: List<String>
+        get() = (vitals + assessment + wounds.flatMap { it.fields } + teaching + other)
+            .filter { it.uncertain && it.value != null }.map { it.label }.distinct() +
+            meds.filter { it.uncertain }.map { it.name } +
+            recommendations.filter { it.uncertain }.map { it.item + " (Physician tab)" }
 
     val isEmpty: Boolean
         get() = vitals.all { it.value == null } && assessment.all { it.value == null } &&
@@ -170,6 +203,7 @@ data class VisitBundle(
     val chart: ChartData,
     val segments: List<SegmentView>,
     val chartUpdatedAt: String? = null,   // when the AI last saved this visit's draft chart
+    val message: MessageView? = null,     // the message to the physician, when there are requests
 )
 
 /** What the AI needs to chart a visit. */

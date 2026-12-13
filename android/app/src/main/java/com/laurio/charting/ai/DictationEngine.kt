@@ -112,6 +112,7 @@ class DictationEngine(
                     if ((generation[visitId] ?: 0) == gen) {
                         repo.saveDraft(visitId, chart.toString(), claude.model)
                         repo.setSegmentStatus(input.segmentIds, "done")
+                        reviewRequests(visitId, chart, input)
                     }
                 } catch (e: ClaudeClient.ApiException) {
                     errors[visitId] = e.userMessage
@@ -132,6 +133,36 @@ class DictationEngine(
             }
             tick()
             if (again) scope.launch { process(visitId) }
+        }
+    }
+
+    /** Update & Copy: what her edits to the message changed in the requests. Blocking: call off the main thread. */
+    fun reconcile(recs: List<com.laurio.charting.data.Recommendation>, original: String, message: String): Reconcile.Result =
+        Reconcile.parse(
+            Extraction.parse(
+                claude.complete(Reconcile.prompt(recs, original, message), maxTokens = 4096),
+                requiredKey = "recommendations",
+            ),
+        )
+
+    /**
+     * The focused second look at the physician requests (RequestReview), run only when the requests changed.
+     * A failure here never blocks charting: the requests just go without review notes until the next pass.
+     */
+    private fun reviewRequests(visitId: Long, chart: org.json.JSONObject, input: com.laurio.charting.data.ExtractionInput) {
+        val recs = chart.optJSONArray("recommendations")?.let { com.laurio.charting.data.PhysicianMessage.fromArray(it) } ?: emptyList()
+        val sig = RequestReview.signature(recs)
+        if (repo.reviewFor(visitId) == sig) return
+        if (recs.isEmpty()) {
+            repo.saveReview(visitId, "{}", sig)
+            return
+        }
+        try {
+            val reply = claude.complete(RequestReview.prompt(recs, input.medsOnFile, input.diagnoses), maxTokens = 2048)
+            val notes = RequestReview.parse(Extraction.parse(reply, requiredKey = "reviews"), recs)
+            repo.saveReview(visitId, org.json.JSONObject(notes as Map<*, *>).toString(), sig)
+        } catch (e: Exception) {
+            // Leave it unreviewed; the next charting pass tries again.
         }
     }
 

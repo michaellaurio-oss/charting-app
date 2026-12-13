@@ -69,7 +69,25 @@ class Repository(private val helper: ChartingDb) {
                JOIN patient p ON p.patient_id = e.patient_id
                $whereAndOrder""",
             *args,
-        ) { it.toVisitSummary() }
+        ) { it.toVisitSummary() }.map { withRequests(it) }
+
+    /** Adds the physician request count and message status, for the visit list's "Requests" tag. */
+    private fun withRequests(v: VisitSummary): VisitSummary {
+        val row = msgRow(v.visitId)
+        val count = if (v.status == "signed") {
+            db.rows("SELECT COUNT(*) AS n FROM proposed_order WHERE visit_id = ?", v.visitId) { it.int("n") }.first()
+        } else {
+            PhysicianMessage.fromJson(row?.recsJson)?.size
+                ?: db.rows("SELECT chart_json FROM chart_draft WHERE visit_id = ?", v.visitId) { it.str("chart_json") }
+                    .firstOrNull()
+                    ?.let { runCatching { org.json.JSONObject(it).optJSONArray("recommendations")?.length() ?: 0 }.getOrDefault(0) }
+                ?: 0
+        }
+        val e = edits(v.visitId)
+        val added = if (v.status == "signed") 0 else e.keys.count { it.startsWith("added.") }
+        val removed = removedRequests(e).size
+        return v.copy(requests = (count + added - removed).coerceAtLeast(0), requestsSentAt = row?.sentAt?.takeIf { row.status == "sent" })
+    }
 
     private fun Cursor.toVisitSummary() = VisitSummary(
         visitId = long("visit_id"),
@@ -92,7 +110,7 @@ class Repository(private val helper: ChartingDb) {
         val chart = loadChart(visitId) ?: return null
         val updated = db.rows("SELECT updated_at FROM chart_draft WHERE visit_id = ?", visitId) { it.str("updated_at") }
             .firstOrNull()
-        return VisitBundle(chart, segments(visitId), updated)
+        return VisitBundle(chart, segments(visitId), updated, messageView(visitId, chart))
     }
 
     fun loadChart(visitId: Long): ChartData? {
@@ -124,7 +142,16 @@ class Repository(private val helper: ChartingDb) {
             },
             coordination = coordination(visitId),
             corrections = emptyList(),
-            recommendations = emptyList(),
+            recommendations = db.rows(
+                "SELECT item, details, rationale, missing_details FROM proposed_order WHERE visit_id = ? ORDER BY proposed_order_id",
+                visitId,
+            ) {
+                Recommendation(
+                    it.str("item") ?: "", it.str("details"), it.str("rationale"),
+                    it.str("missing_details")?.split(", ")?.filter { m -> m.isNotBlank() } ?: emptyList(),
+                )
+            }.filterNot { removedRequests(edits(visitId)).contains(it.key) },
+            removedRequests = removedList(edits(visitId)),
             identity = null,
             missingCore = emptyList(),
             sources = sources(visitId),
@@ -159,7 +186,9 @@ class Repository(private val helper: ChartingDb) {
                 dims.joinToString(" × ") { num(it) } + " cm"
         }.firstOrNull()
 
-        val p = DraftChart.parts(json, lastWeight, previousWound, edits(visit.visitId))
+        val edits = edits(visit.visitId)
+        val p = DraftChart.parts(json, lastWeight, previousWound, edits, reviewNotes(visit.visitId))
+        val removed = removedRequests(edits)
         return ChartData(
             visit = visit,
             header = header,
@@ -174,7 +203,12 @@ class Repository(private val helper: ChartingDb) {
             other = p.other,
             coordination = emptyList(),
             corrections = p.corrections,
-            recommendations = p.recommendations,
+            // Requests as the message last confirmed them win over the AI's (Update & Copy).
+            // Her card edits and added requests go on top.
+            recommendations = withRequestEdits(PhysicianMessage.fromJson(msgRow(visit.visitId)?.recsJson) ?: p.recommendations, edits)
+                .filterNot { removed.contains(it.key) },
+            aiRecommendations = p.recommendations.filterNot { removed.contains(it.key) },
+            removedRequests = removedList(edits),
             // A member number typed from the card is exact: it wins over anything heard, without relying on the AI.
             identity = IdentityCheck.check(header, p.saidName, p.saidDob, typedMemberNumber(visit.visitId) ?: p.saidMember),
             missingCore = p.missingCore,
@@ -508,10 +542,11 @@ class Repository(private val helper: ChartingDb) {
             }
 
             // Physician requests are kept as proposals, never orders (the message is sent separately).
+            val orderStatus = if (msgRow(visitId)?.status == "sent") "sent" else "draft"
             for (rec in chart.recommendations) {
                 d.execSQL(
-                    "INSERT INTO proposed_order (visit_id, item, details, rationale, missing_details, status) VALUES (?, ?, ?, ?, ?, 'draft')",
-                    arrayOf<Any?>(visitId, rec.item, rec.details, rec.rationale, rec.missing.joinToString(", ").ifBlank { null }),
+                    "INSERT INTO proposed_order (visit_id, item, details, rationale, missing_details, status) VALUES (?, ?, ?, ?, ?, ?)",
+                    arrayOf<Any?>(visitId, rec.item, rec.details, rec.rationale, rec.missing.joinToString(", ").ifBlank { null }, orderStatus),
                 )
             }
             val id = group("identity")
@@ -592,6 +627,304 @@ class Repository(private val helper: ChartingDb) {
         }
     }
 
+    // ---------- Request review (Phase 5.5) ----------
+
+    /** Which version of the requests the saved review is for. */
+    fun reviewFor(visitId: Long): String? =
+        db.rows("SELECT review_for FROM chart_draft WHERE visit_id = ?", visitId) { it.str("review_for") }.firstOrNull()
+
+    fun saveReview(visitId: Long, json: String, signature: String) {
+        db.execSQL("UPDATE chart_draft SET review_json = ?, review_for = ? WHERE visit_id = ?", arrayOf<Any?>(json, signature, visitId))
+    }
+
+    private fun reviewNotes(visitId: Long): Map<String, String> {
+        val json = db.rows("SELECT review_json FROM chart_draft WHERE visit_id = ?", visitId) { it.str("review_json") }.firstOrNull()
+            ?: return emptyMap()
+        return runCatching {
+            val o = org.json.JSONObject(json)
+            o.keys().asSequence().associateWith { k -> o.getString(k) }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun removedRequests(edits: Map<String, NurseEdit>): Set<String> =
+        edits.keys.filter { it.startsWith("removed.") }.map { it.removePrefix("removed.").lowercase(Locale.US) }.toSet()
+
+    /** Removed requests by name, for the Removed list and the "please disregard" line. Older rows stored only the key. */
+    private fun removedList(edits: Map<String, NurseEdit>): List<RemovedRequest> =
+        edits.filterKeys { it.startsWith("removed.") }.entries.sortedBy { it.value.editedAt }.map { (path, e) ->
+            val key = path.removePrefix("removed.")
+            RemovedRequest(key.lowercase(Locale.US), e.value?.takeUnless { it == "removed" } ?: key)
+        }
+
+    /** Takes a request off the list (kept on record, with Undo). Allowed after signing too: it's a withdrawal. */
+    fun removeRequest(visitId: Long, key: String, name: String) {
+        db.execSQL(
+            """INSERT OR REPLACE INTO chart_edit (visit_id, path, value, ai_value, confirmed, edited_by, edited_at)
+               VALUES (?, ?, ?, NULL, 0, (SELECT clinician_id FROM visit WHERE visit_id = ?), ?)""",
+            arrayOf<Any?>(visitId, "removed.$key", name, visitId, nowIso()),
+        )
+        messageFollowsList(visitId)
+    }
+
+    fun restoreRequest(visitId: Long, key: String) {
+        undoEdit(visitId, "removed.$key")
+        messageFollowsList(visitId)
+    }
+
+    // ---------- Editing and adding requests on their cards (Phase 5.6) ----------
+
+    /**
+     * A saved form as the request it makes. Forms from 5.6 (item/details/rationale, no type) still read as Other.
+     * A typed drug name that the check questioned marks the request Check.
+     */
+    private fun requestFrom(json: String?): Recommendation? {
+        val o = json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: return null
+        if (!o.has("type")) {
+            val item = RequestForm.s(o, "item") ?: return null
+            return Recommendation(item, RequestForm.s(o, "details"), RequestForm.s(o, "rationale"), emptyList(), type = RequestForm.OTHER)
+        }
+        val r = RequestForm.build(o) ?: return null
+        val rx = RequestForm.s(o, "rx")
+        val q = RequestForm.rxQuestion(RequestForm.s(o, "drug"), rx)
+        return r.copy(rx = rx, uncertain = q != null, question = q?.first, suggestion = q?.second)
+    }
+
+    private fun shortText(r: Recommendation) = r.item + (r.details?.let { ", $it" } ?: "")
+
+    /** Her edits replace a request (its Check comes only from the drug-name check); requests she added come last. */
+    private fun withRequestEdits(base: List<Recommendation>, edits: Map<String, NurseEdit>): List<Recommendation> {
+        val edited = base.map { r ->
+            val e = edits["request.${r.key}"] ?: return@map r
+            val mine = requestFrom(e.value) ?: return@map r
+            mine.copy(key = r.key, edited = true, aiText = requestFrom(e.aiValue)?.let { shortText(it) } ?: e.aiValue)
+        }
+        val added = edits.filterKeys { it.startsWith("added.") }.entries.sortedBy { it.value.editedAt }.mapNotNull { (path, e) ->
+            requestFrom(e.value)?.copy(key = path.removePrefix("added."), addedByNurse = true)
+        }
+        return edited + added
+    }
+
+    /** The patient's current medication names, for the drug search and the drug-name check. */
+    fun patientMedNames(visitId: Long): List<String> =
+        db.rows(
+            """SELECT DISTINCT m.name FROM medication m JOIN episode e ON e.patient_id = m.patient_id
+               JOIN visit v ON v.episode_id = e.episode_id WHERE v.visit_id = ? AND m.end_date IS NULL""",
+            visitId,
+        ) { it.str("name") }.filterNotNull()
+
+    /** A typed drug name not on either list is checked with RxNorm (network: call off the main thread). */
+    private fun withDrugCheck(visitId: Long, form: org.json.JSONObject): org.json.JSONObject {
+        if (RequestForm.s(form, "type") != RequestForm.MED) return form.apply { remove("rx") }
+        val drug = RequestForm.s(form, "drug") ?: return form
+        if (RequestForm.s(form, "rx") == "confirmed") return form
+        val rx = if (RequestForm.drugKnown(drug, patientMedNames(visitId))) "list" else RxNorm.check(drug)
+        // A real drug: its route must be one it comes in ("by mouth" for enoxaparin is caught here).
+        val route = RequestForm.s(form, "route")
+        if ((rx == "list" || rx == "ok") && route != null) {
+            RxNorm.routes(drug)?.let { valid -> if (route !in valid) return form.put("rx", "route:" + valid.joinToString(", ")) }
+        }
+        return form.put("rx", rx)
+    }
+
+    /** Saves a request form: a change to request [r], or a new request when [r] is null. Checks the drug name first. */
+    fun saveRequestForm(visitId: Long, r: Recommendation?, form: org.json.JSONObject) {
+        val checked = withDrugCheck(visitId, form)
+        if (RequestForm.build(checked) == null) return
+        when {
+            r == null -> saveEdit(visitId, "added.n${System.currentTimeMillis()}", checked.toString(), null)
+            r.addedByNurse -> saveEdit(visitId, "added.${r.key}", checked.toString(), null)
+            else -> {
+                val path = "request.${r.key}"
+                // What the AI had, kept from the first edit, for "AI charted" and Undo edit.
+                val ai = edits(visitId)[path]?.aiValue ?: shortText(r)
+                saveEdit(visitId, path, checked.toString(), ai)
+            }
+        }
+        messageFollowsList(visitId)
+    }
+
+    /** "Did you mean": puts the suggested name in and accepts it. */
+    fun useSuggestion(visitId: Long, r: Recommendation) {
+        val name = r.suggestion ?: return
+        val form = r.form?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: return
+        saveRequestForm(visitId, r, form.put("drug", name))
+    }
+
+    /** "Looks right" on a questioned drug name: she knows the name; no more checks. */
+    fun confirmDrug(visitId: Long, r: Recommendation) {
+        val form = r.form?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: return
+        form.put("rx", "confirmed")
+        val path = if (r.addedByNurse) "added.${r.key}" else "request.${r.key}"
+        saveEdit(visitId, path, form.toString(), edits(visitId)[path]?.aiValue)
+        messageFollowsList(visitId)
+    }
+
+    /** Retries drug names that couldn't be checked for lack of a connection. */
+    fun recheckDrugs(visitId: Long) {
+        edits(visitId).filterKeys { it.startsWith("request.") || it.startsWith("added.") }.forEach { (path, e) ->
+            val form = e.value?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: return@forEach
+            if (RequestForm.s(form, "rx") != "offline") return@forEach
+            val checked = withDrugCheck(visitId, form)
+            if (RequestForm.s(checked, "rx") != "offline") saveEdit(visitId, path, checked.toString(), e.aiValue)
+        }
+    }
+
+    /** Puts the request back the way the AI charted it. */
+    fun undoRequestEdit(visitId: Long, key: String) {
+        undoEdit(visitId, "request.$key")
+        messageFollowsList(visitId)
+    }
+
+    /**
+     * The request list changed (removed, withdrawn, restored). If the stored message holds no unchecked edits of hers,
+     * drop it so the message is rebuilt from the list (with "please disregard" for a withdrawal). If it does, keep
+     * her text and show the Rebuild notice instead.
+     */
+    private fun messageFollowsList(visitId: Long) {
+        val row = msgRow(visitId) ?: return
+        val text = row.draftText ?: return
+        if (row.baseText == null || text == row.baseText) {
+            setMsg(visitId, mapOf("draft_text" to null, "base_text" to null, "ai_built" to null))
+        } else {
+            setMsg(visitId, mapOf("ai_built" to ""))   // differs from any real draft, so "Rebuild" shows
+        }
+    }
+
+    // ---------- The message to the physician (Phase 5.3) ----------
+
+    private data class MsgRow(
+        val id: Long, val draftText: String?, val baseText: String?, val aiBuilt: String?,
+        val recsJson: String?, val status: String, val sentAt: String?,
+    )
+
+    private fun msgRow(visitId: Long): MsgRow? =
+        db.rows(
+            """SELECT physician_message_id, draft_text, base_text, ai_built, recs_json, status, sent_at
+               FROM physician_message WHERE visit_id = ? ORDER BY physician_message_id DESC LIMIT 1""",
+            visitId,
+        ) {
+            MsgRow(
+                it.long("physician_message_id"), it.str("draft_text"), it.str("base_text"), it.str("ai_built"),
+                it.str("recs_json"), it.str("status") ?: "draft", it.str("sent_at"),
+            )
+        }.firstOrNull()
+
+    /** Sets columns on the visit's message row, creating it on first use. */
+    private fun setMsg(visitId: Long, values: Map<String, Any?>) {
+        val row = msgRow(visitId)
+        val all = values + ("updated_at" to nowIso())
+        if (row == null) {
+            val cols = listOf("visit_id", "physician_id") + all.keys
+            db.execSQL(
+                "INSERT INTO physician_message (${cols.joinToString(", ")}) VALUES (" +
+                    "?, (SELECT p.primary_physician_id FROM visit v JOIN episode e ON e.episode_id = v.episode_id " +
+                    "JOIN patient p ON p.patient_id = e.patient_id WHERE v.visit_id = ?)" +
+                    all.keys.joinToString("") { ", ?" } + ")",
+                (listOf<Any?>(visitId, visitId) + all.values).toTypedArray(),
+            )
+        } else {
+            db.execSQL(
+                "UPDATE physician_message SET ${all.keys.joinToString(", ") { "$it = ?" }} WHERE physician_message_id = ?",
+                (all.values.toList() + row.id).toTypedArray(),
+            )
+        }
+    }
+
+    private fun nurseName(visitId: Long): String? =
+        db.rows(
+            """SELECT c.full_name, c.credential FROM visit v JOIN clinician c ON c.clinician_id = v.clinician_id
+               WHERE v.visit_id = ?""",
+            visitId,
+        ) { listOfNotNull(it.str("full_name"), it.str("credential")).joinToString(", ") }.firstOrNull()
+
+    fun messageView(visitId: Long, c: ChartData): MessageView? {
+        val row = msgRow(visitId)
+        if (c.recommendations.isEmpty() && row == null) return null
+        val nurse = nurseName(visitId)
+        val physician = c.header.physician ?: "the physician"
+        val sentText = db.rows("SELECT sent_text FROM physician_message WHERE physician_message_id = ?", row?.id ?: -1) {
+            it.str("sent_text")
+        }.firstOrNull()
+        // Requests the physician already saw in a sent message, then removed: the next message says so.
+        val withdrawn = c.removedRequests.map { it.name }.filter { sentText?.contains(it, ignoreCase = true) == true }
+        if (c.recommendations.isEmpty() && withdrawn.isEmpty() && row == null) return null
+        // After a message was sent, the next one is a follow-up: say when the first went, and what's new.
+        val previous = row?.sentAt?.takeIf { sentText != null }
+        fun added(recs: List<Recommendation>) =
+            if (sentText == null) emptyList() else recs.map { it.item }.filterNot { sentText.contains(it, ignoreCase = true) }
+        fun build(recs: List<Recommendation>) = PhysicianMessage.build(
+            c.header.physician, c.header, c.visit.visitDate, recs, nurse, withdrawn, previous, added(recs),
+        )
+        val template = build(c.recommendations)
+        val aiBuilt = c.aiRecommendations?.let { build(it) } ?: template
+        val text = row?.draftText ?: template
+        return MessageView(
+            text = text,
+            base = row?.baseText ?: template,
+            aiBuilt = aiBuilt,
+            // Sent, then the requests changed (e.g. one withdrawn): it's a new draft to send.
+            status = if (row?.status == "sent" && sentText != null && text != sentText) "draft" else row?.status ?: "draft",
+            sentAt = row?.sentAt,
+            // She edited the message (or confirmed changes), then dictated more requests: offer to rebuild it.
+            stale = row?.aiBuilt != null && c.aiRecommendations != null && aiBuilt != row.aiBuilt,
+            physician = physician,
+        )
+    }
+
+    /** Saves her typing. Editing after copying or sending makes it a draft again. */
+    fun saveMessageText(visitId: Long, text: String, aiBuilt: String) {
+        val row = msgRow(visitId)
+        setMsg(visitId, mapOf("draft_text" to text, "ai_built" to (row?.aiBuilt ?: aiBuilt), "status" to "draft"))
+    }
+
+    /** Update & Copy confirmed: the message's requests become the visit's requests. */
+    fun confirmMessage(visitId: Long, text: String, recs: List<Recommendation>, summary: String, aiBuilt: String) {
+        val row = msgRow(visitId)
+        val earlier = db.rows("SELECT amendments FROM physician_message WHERE physician_message_id = ?", row?.id ?: -1) {
+            it.str("amendments")
+        }.firstOrNull()
+        setMsg(
+            visitId,
+            mapOf(
+                "draft_text" to text, "base_text" to text, "recs_json" to PhysicianMessage.toJson(recs),
+                "ai_built" to (row?.aiBuilt ?: aiBuilt), "status" to "copied", "drafted_text" to text,
+                "amendments" to listOfNotNull(earlier, "${nowIso()} $summary").joinToString("\n"),
+            ),
+        )
+        // The confirmed list already holds her card edits and added requests, so those edits are folded in.
+        db.execSQL(
+            "DELETE FROM chart_edit WHERE visit_id = ? AND (path LIKE 'request.%' OR path LIKE 'added.%')",
+            arrayOf<Any?>(visitId),
+        )
+        // After signing, the saved proposals follow the message.
+        val signed = db.rows("SELECT status FROM visit WHERE visit_id = ?", visitId) { it.str("status") }.firstOrNull() == "signed"
+        if (signed) {
+            db.execSQL("DELETE FROM proposed_order WHERE visit_id = ?", arrayOf<Any?>(visitId))
+            recs.forEach { r ->
+                db.execSQL(
+                    "INSERT INTO proposed_order (visit_id, item, details, rationale, missing_details, status) VALUES (?, ?, ?, ?, ?, 'draft')",
+                    arrayOf<Any?>(visitId, r.item, r.details, r.rationale, r.missing.joinToString(", ").ifBlank { null }),
+                )
+            }
+        }
+    }
+
+    /** Copied or shared without changes to the requests. */
+    fun markCopied(visitId: Long, text: String) {
+        setMsg(visitId, mapOf("draft_text" to text, "base_text" to text, "drafted_text" to text, "status" to "copied"))
+    }
+
+    /** She pressed Send in Teams: the record of exactly what was sent, and when. */
+    fun markSent(visitId: Long, text: String) {
+        setMsg(visitId, mapOf("sent_text" to text, "sent_at" to nowIso(), "status" to "sent"))
+        db.execSQL("UPDATE proposed_order SET status = 'sent' WHERE visit_id = ? AND status = 'draft'", arrayOf<Any?>(visitId))
+    }
+
+    /** Starts the message over from the current requests (after new dictation). */
+    fun rebuildMessage(visitId: Long) {
+        setMsg(visitId, mapOf("draft_text" to null, "base_text" to null, "ai_built" to null, "recs_json" to null, "status" to "draft"))
+    }
+
     // ---------- The nurse's edits (Chart tab) ----------
 
     fun edits(visitId: Long): Map<String, NurseEdit> =
@@ -666,6 +999,7 @@ class Repository(private val helper: ChartingDb) {
             d.execSQL("DELETE FROM voice_note WHERE visit_id = ?", arrayOf<Any?>(visitId))
             d.execSQL("DELETE FROM chart_draft WHERE visit_id = ?", arrayOf<Any?>(visitId))
             d.execSQL("DELETE FROM chart_edit WHERE visit_id = ?", arrayOf<Any?>(visitId))
+            d.execSQL("DELETE FROM physician_message WHERE visit_id = ?", arrayOf<Any?>(visitId))
             d.setTransactionSuccessful()
             return true
         } finally {
@@ -679,7 +1013,10 @@ class Repository(private val helper: ChartingDb) {
         d.beginTransaction()
         try {
             d.execSQL(
-                "INSERT OR REPLACE INTO chart_draft (visit_id, chart_json, model, updated_at) VALUES (?, ?, ?, ?)",
+                // Upsert, so the request review saved beside the draft survives a new chart.
+                """INSERT INTO chart_draft (visit_id, chart_json, model, updated_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(visit_id) DO UPDATE SET chart_json = excluded.chart_json, model = excluded.model,
+                     updated_at = excluded.updated_at""",
                 arrayOf<Any?>(visitId, chartJson, model, nowIso()),
             )
             d.execSQL("UPDATE voice_note SET extraction_status = 'done' WHERE visit_id = ?", arrayOf<Any?>(visitId))

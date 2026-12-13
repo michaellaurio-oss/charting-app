@@ -30,8 +30,28 @@ class ClaudeClient(
 
     val hasKey: Boolean get() = apiKey.isNotBlank()
 
+    /**
+     * Temperature 0 makes the same dictation chart the same way each time (the same "76 wait 172" was read two ways
+     * on two passes). If a model refuses the setting, it's dropped for the rest of the session.
+     */
+    @Volatile private var useTemperature = true
+
     /** Sends one prompt and returns the reply. Blocking: call from a background thread. */
     fun complete(prompt: String, maxTokens: Int = 8192): Reply {
+        if (!useTemperature) return send(prompt, maxTokens, temperature = false)
+        return try {
+            send(prompt, maxTokens, temperature = true)
+        } catch (e: ApiException) {
+            if (e.details?.contains("temperature", ignoreCase = true) == true) {
+                useTemperature = false
+                send(prompt, maxTokens, temperature = false)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun send(prompt: String, maxTokens: Int, temperature: Boolean): Reply {
         if (!hasKey) {
             throw ApiException(
                 "Charting needs a Claude API key. On the PC, add claude.apiKey=... to " +
@@ -41,6 +61,7 @@ class ClaudeClient(
         val body = JSONObject()
             .put("model", model)
             .put("max_tokens", maxTokens)
+            .apply { if (temperature) put("temperature", 0) }
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
 
         val conn = (URL(API_URL).openConnection() as HttpURLConnection).apply {
