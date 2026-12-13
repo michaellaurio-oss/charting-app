@@ -2,7 +2,7 @@
 
 A prototype app that turns a home health nurse's spoken notes into a completed patient chart.
 
-**Status:** Prototype, version 1. Uses fictional patients only. Not for real patient data.
+**Status:** Prototype. Version 1 is a single web page; version 2 is an Android app (Phases 1 to 5 built, plus Import from Epic). Uses fictional patients and Epic's sandbox test patients only. Not for real patient data.
 
 ---
 
@@ -50,6 +50,30 @@ The app puts each item where it belongs in the chart. At the end of the visit, s
 - No offline mode and no audio playback yet.
 - The database in this folder isn't connected to the app yet.
 
+## Version 2: Android app
+
+The Android app in `android/` records through an earbud, charts with the Claude API, plays back the words behind each value, and signs the chart on the phone. The plan is `ANDROID-DESIGN.md`; build notes and status are in `android/CLAUDE.md`.
+
+- **Architecture board:** [Charting app: Android architecture](https://claude.ai/artifact/5LV7X7JsFLQXVdFepnpfbP) (public link): screens, app services, what is stored on the phone, and what leaves it.
+
+### Import from Epic
+
+Added December 2026: the app can import a patient from Epic's public FHIR sandbox (test patients only).
+
+| Step | How it works |
+|---|---|
+| Sign-in | SMART on FHIR standalone launch, as a clinician-facing public client with PKCE. Epic's sign-in page opens in a browser tab; the app never sees the password. Sandbox user: `FHIR`. |
+| Return to the app | Epic sends the reply to `http://localhost:8765/index.html`, where the app listens on the phone (a loopback redirect). Epic's sandbox rejected the custom app address `com.laurio.charting://epic-callback` for this app. |
+| Token | The code and PKCE verifier are exchanged for an access token, kept in memory only. Network failures are retried, because the phone can block a background app's connection while Epic's page is open. |
+| Patient | Test patients open directly by FHIR ID; a typed search needs last name, first name and date of birth. |
+| Reads | Patient, Condition (problem list), MedicationRequest and AllergyIntolerance. |
+| Review | Every row shows the Epic record it came from. Gaps are flagged, not filled (no ICD-10 code, no dose, no allergy records). |
+| Import | Creates the patient, problems, active medications, allergies, a 60-day episode and a start-of-care visit today. The `fhir_import` and `fhir_source` tables keep each row's source Epic record. |
+
+Setup: register an app at fhir.epic.com (Clinicians audience, R4 APIs, redirect URI above), then put its Non-Production Client ID in `android/local.properties` as `epic.clientId=...`.
+
+A related web demo, `smart-patient-context`, shows the other launch type: an EHR launch from Epic's sandbox with the patient already in context.
+
 ## Files in this folder
 
 | File | What it is |
@@ -59,11 +83,14 @@ The app puts each item where it belongs in the chart. At the end of the visit, s
 | `schema.sql` | SQLite database design: 26 tables plus trend views |
 | `seed.sql` | Sample data: one fictional patient, two visits, one voice note with extracted fields |
 | `charting.db` | Ready-built database (schema plus seed). Open it with DB Browser for SQLite. |
+| `android/` | Version 2 Android app (Kotlin, Jetpack Compose); see `android/CLAUDE.md` |
+| `ANDROID-DESIGN.md` | Version 2 design document |
 | `android/Charting App Test Scripts.docx` | Six test scripts with expected results and a results log |
 | `Raw material/` | Reference material: chart and visit templates, a home health form, a hand-off report sheet, a charting training transcript, nursing documentation videos, and a Pega care management blueprint |
 
 Related online pages:
 
+- [Architecture board](https://claude.ai/artifact/5LV7X7JsFLQXVdFepnpfbP): version 2's screens, services and data flows
 - [Test scripts (live doc)](https://claude.ai/code/artifact/a9a0f803-f4c9-4033-87cd-3568daaaad56): the same scripts, with Pass/Fail dropdowns
 - [Sample visit note](https://claude.ai/artifact/N6tPqzBmHkikgiVLzNiunS): a filled-in skilled nursing visit note used as the model for the chart
 
