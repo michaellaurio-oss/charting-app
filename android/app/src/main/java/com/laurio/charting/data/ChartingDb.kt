@@ -39,7 +39,7 @@ class ChartingDb(private val context: Context) :
 
     companion object {
         const val DB_NAME = "charting.db"
-        const val DB_VERSION = 6
+        const val DB_VERSION = 7
         private val SCRIPTS = listOf(
             "db/schema.sql",
             "db/seed.sql",
@@ -53,6 +53,7 @@ class ChartingDb(private val context: Context) :
             4 to "db/upgrade_4.sql",
             5 to "db/upgrade_5.sql",
             6 to "db/upgrade_6.sql",
+            7 to "db/upgrade_7.sql",
         )
     }
 }

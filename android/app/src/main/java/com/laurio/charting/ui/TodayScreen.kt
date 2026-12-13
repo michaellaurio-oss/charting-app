@@ -21,6 +21,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -42,7 +43,7 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodayScreen(repo: Repository, onOpenVisit: (Long) -> Unit) {
+fun TodayScreen(repo: Repository, onOpenVisit: (Long) -> Unit, onImportFromEpic: () -> Unit) {
     val data by produceState<TodayData?>(initialValue = null, repo) {
         value = withContext(Dispatchers.IO) { repo.loadToday() }
     }
@@ -58,6 +59,9 @@ fun TodayScreen(repo: Repository, onOpenVisit: (Long) -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                },
+                actions = {
+                    TextButton(onClick = onImportFromEpic) { Text("Import from Epic", color = Color.White) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Navy,
@@ -92,7 +96,7 @@ fun TodayScreen(repo: Repository, onOpenVisit: (Long) -> Unit) {
             }
             item {
                 Text(
-                    "Prototype, version 2 (phase 5.5.5). Fictional patients only.",
+                    "Prototype, version 2 (2.0-epic.7). Fictional and Epic sandbox test patients only.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                     modifier = Modifier.padding(top = 12.dp),

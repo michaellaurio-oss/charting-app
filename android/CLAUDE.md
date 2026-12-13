@@ -334,3 +334,48 @@ install steps plainly and prefer doing things over telling him to.
 - 5.7.1 also (his finding): no Looks right on a request with no drug named ("Unidentified medication", or Needs drug name / which drug); only Edit or Remove. Looks right stays for a typed name RxNorm questioned (she may know a real drug the list lacks).
 - 5.7.2 (his request): Route shows only routes the drug comes in, from RxNorm dose forms (rxcui/{id}/related.json?tty=DFG+DF, mapped by RequestForm.routesFromForms; cached); the three most used (by mouth, subcut, inhaled) first, a divider, the rest A to Z. A picked route the drug does not come in is cleared with a note; if the lookup fails (typo, offline) all routes show with a note. On save, a real drug with a route it does not come in is marked Check (rx "route:<valid list>").
 - 5.7.2 tested: "enocaparin" got "Did you mean Enoxaparin?" with Use button; route subcut; Cane edit shows Edited + AI charted. 5.7.3: request card buttons wrap (FlowRow) instead of squeezing "Undo edit" into a vertical column.
+
+## Import from Epic (2.0-epic.1, 2026-12-12, built for Elsevier ClinicalKey interview prep)
+
+- Today screen "Import from Epic" -> `ui/EpicImportScreen.kt`. SMART on FHIR **standalone launch** against Epic's public
+  sandbox (`epic/EpicClient.kt`): discovery from `.well-known/smart-configuration`, authorize in the phone's browser with
+  PKCE (public client, no secret), code + verifier exchanged for a token kept in memory only.
+- Redirect: **loopback** `http://localhost:8765/index.html` (RFC 8252). Epic's sandbox kept answering "Invalid OAuth 2.0
+  request" for the registered custom-scheme URI `com.laurio.charting://epic-callback` (checked 12/12 for 3+ hours), while
+  the localhost URI worked. While the browser is open, EpicClient listens on 127.0.0.1/::1 port 8765 only; the page it
+  serves (auto-refresh plus a "Return to the app" button) opens `com.laurio.charting://epic-callback?code=...`, which is
+  now app-internal only (MainActivity singleTask VIEW filter; onNewIntent hands the Uri to the screen).
+- Registered at fhir.epic.com (his account): audience Clinicians; R4 APIs Patient.Read/Search (Demographics),
+  Condition.Search (Problems), MedicationRequest.Search (Signed Medication Order), AllergyIntolerance.Search (Patient
+  Chart), Observation.Search (Labs, Vital Signs). Non-production client ID is in local.properties as `epic.clientId`
+  (optional `epic.fhirBase`, default the sandbox R4 base). New clients take roughly an hour to sync to the sandbox.
+- Flow: sign in with Epic's sandbox clinician account -> search test patients (chips: Camila Lopez, Derrick Lin, ...)
+  -> reads Patient, Condition?category=problem-list-item, MedicationRequest, AllergyIntolerance (every read must succeed;
+  a failed read is never treated as "none") -> `epic/EpicImport.kt` maps to the app's tables, blanks stay blank and are
+  flagged (no ICD-10, dose not structured, no reaction, no allergy records != NKA, no primary dx, no physician) ->
+  review screen with a source tag on every row (raw FHIR JSON) and a "How this worked" log -> Import creates patient
+  (mrn EPIC-<MRN>), diagnoses, meds, allergies, a 60-day episode and an SOC visit today (`Repository.importEpicPatient`).
+- DB version 7 (`upgrade_7.sql`): `fhir_import` (patient <- Epic patient id) and `fhir_source` (table, row, resource
+  type/id, resource JSON) for provenance. Re-importing the same Epic patient offers "Open their visit" instead.
+- 2.0-epic.3 (2026-12-13, first real phone run): sign-in works with sandbox user **FHIR** (FHIRTWO was rejecting the
+  published password that day); Google Password Manager's "found in a data breach" pop-up for EpicFhir11! is expected
+  (the password is public) and can interrupt the hand-back if left open. Fixes: the redirect LaunchedEffect cleared
+  its own key mid-exchange ("The coroutine scope left the composition"), so the exchange now runs in the screen scope;
+  Epic's Patient.Search returns nothing for name only, so test-patient chips open Patient/<FHIR id> directly (IDs from
+  Documentation > Sandbox Test Data; Elijah Davis first: has Condition, MedicationRequest and AllergyIntolerance), the
+  typed search adds birthdate, and OperationOutcome notes from a search are shown ("Epic said: ...").
+- 2.0-epic.4: the phone's hand-back from Epic's page to the app was unreliable (worked once; other attempts stayed on
+  Epic's page or showed "Invalid OAuth 2.0 request" in leftover tabs). Now: the loopback listener hands the reply
+  straight to the app (`EpicClient.incoming`, collected by the import screen) and logs "Epic's reply reached the app";
+  the app-link bounce is only a convenience (same code is used once, `lastCode`). Epic's page opens in a custom tab
+  (`androidx.browser:browser:1.8.0`) so Chrome tabs don't pile up. The screen shows Waiting while `epic.awaiting`.
+- 2.0-epic.5: 2.0-epic.4 run logged "Epic's reply reached the app" and "Clinician signed in" but never the token step:
+  Android rebuilt the import screen when the custom tab closed and the exchange (in the old screen's scope) died
+  silently. The sign-in now lives in EpicClient: `receive(uri)` runs `finish` on its own thread and publishes
+  `auth: StateFlow<AuthState>` (Idle/Waiting/Exchanging/SignedIn/Failed); the screen only observes it. Never run the
+  exchange from a composable's scope again.
+- 2.0-epic.6: 2.0-epic.5 got Epic's reply but the token call failed with UnknownHostException (Samsung blocks network
+  for a backgrounded app while the custom tab is in front). `receive` now retries network failures (EpicException
+  .network) every 3 s for about a minute; a code is marked used (`lastCode`) only after the token exchange succeeds,
+  and a second delivery is ignored while an exchange is running (`exchanging`).
+- 2.0-epic.7 (his request): "How this worked" is a button opening a dialog, so the long log no longer sits under the review and push the Import button out of sight.

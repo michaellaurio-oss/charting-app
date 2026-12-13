@@ -1034,7 +1034,7 @@ class Repository(private val helper: ChartingDb) {
         val dx = db.rows(
             "SELECT icd10_code, description FROM diagnosis WHERE patient_id = ? ORDER BY is_primary DESC, diagnosis_id",
             patientId,
-        ) { "${it.str("description")} (${it.str("icd10_code")})" }
+        ) { r -> r.str("description") + (r.str("icd10_code")?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") }
         return db.rows(
             """SELECT p.*, c.full_name AS physician FROM patient p
                LEFT JOIN clinician c ON c.clinician_id = p.primary_physician_id
@@ -1214,6 +1214,90 @@ class Repository(private val helper: ChartingDb) {
             "${it.str("target_table")}.${it.str("target_field")}" to
                 SourceInfo(it.str("source_text")!!, it.dblOrNull("confidence"), "Nurse review: " + it.str("review_status")!!)
         }.toMap()
+
+    // ---------- Import from Epic (SMART on FHIR, sandbox) ----------
+
+    /** The draft visit of a patient already imported from this Epic patient, if any. */
+    fun importedVisit(fhirPatientId: String): Long? =
+        db.rows(
+            """SELECT v.visit_id FROM fhir_import f
+               JOIN episode e ON e.patient_id = f.patient_id
+               JOIN visit v ON v.episode_id = e.episode_id
+               WHERE f.fhir_patient_id = ?
+               ORDER BY v.visit_date DESC, v.visit_id DESC LIMIT 1""",
+            fhirPatientId,
+        ) { it.long("visit_id") }.firstOrNull()
+
+    /**
+     * Creates the patient, problems, medications and allergies exactly as mapped (blanks stay blank),
+     * a 60-day episode starting today and a start-of-care visit today. Each row's FHIR resource is kept
+     * in fhir_source. Returns the new visit's id.
+     */
+    fun importEpicPatient(p: com.laurio.charting.epic.PatientImport, fhirServer: String): Long {
+        val d = db
+        d.beginTransaction()
+        try {
+            val today = LocalDate.now()
+            val now = nowIso()
+            fun src(table: String, rowId: Long, r: com.laurio.charting.epic.ImportedRow?, type: String, id: String, json: String) {
+                d.execSQL(
+                    """INSERT INTO fhir_source (table_name, row_id, resource_type, resource_id, resource_json, imported_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    arrayOf<Any?>(table, rowId, r?.resourceType ?: type, r?.resourceId ?: id, r?.json ?: json, now),
+                )
+            }
+            fun lastId(): Long = d.rows("SELECT last_insert_rowid() AS id") { it.long("id") }.first()
+
+            d.execSQL(
+                """INSERT INTO patient (mrn, first_name, last_name, dob, sex, address, phone, preferred_visit_time)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, NULL)""",
+                arrayOf<Any?>(p.mrn, p.firstName, p.lastName, p.dob ?: "", p.sex, p.address, p.phone),
+            )
+            val patientId = lastId()
+            src("patient", patientId, null, "Patient", p.fhirId, p.patientJson)
+            d.execSQL(
+                "INSERT INTO fhir_import (patient_id, fhir_server, fhir_patient_id, imported_at) VALUES (?, ?, ?, ?)",
+                arrayOf<Any?>(patientId, fhirServer, p.fhirId, now),
+            )
+            p.diagnoses.forEach { x ->
+                d.execSQL(
+                    "INSERT INTO diagnosis (patient_id, icd10_code, description, is_primary, onset_date) VALUES (?, ?, ?, 0, ?)",
+                    arrayOf<Any?>(patientId, x.icd10, x.description, x.onset),
+                )
+                src("diagnosis", lastId(), x.row, "", "", "")
+            }
+            p.meds.forEach { m ->
+                d.execSQL(
+                    """INSERT INTO medication (patient_id, name, dose, route, frequency, is_prn, start_date)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    arrayOf<Any?>(patientId, m.name, m.dose, m.route, m.frequency, if (m.prn) 1 else 0, m.start),
+                )
+                src("medication", lastId(), m.row, "", "", "")
+            }
+            p.allergies.forEach { a ->
+                d.execSQL(
+                    "INSERT INTO allergy (patient_id, substance, reaction) VALUES (?, ?, ?)",
+                    arrayOf<Any?>(patientId, a.substance, a.reaction),
+                )
+                src("allergy", lastId(), a.row, "", "", "")
+            }
+            d.execSQL(
+                "INSERT INTO episode (patient_id, agency_id, cert_start, cert_end, soc_date) VALUES (?, 1, ?, ?, ?)",
+                arrayOf<Any?>(patientId, today.toString(), today.plusDays(59).toString(), today.toString()),
+            )
+            val episodeId = lastId()
+            d.execSQL(
+                """INSERT INTO visit (episode_id, clinician_id, visit_date, visit_type, visit_number, status)
+                   VALUES (?, 1, ?, 'SOC', 1, 'draft')""",
+                arrayOf<Any?>(episodeId, today.toString()),
+            )
+            val visitId = lastId()
+            d.setTransactionSuccessful()
+            return visitId
+        } finally {
+            d.endTransaction()
+        }
+    }
 
     companion object {
         /** How the Dictate tab writes a member number typed from the card (see VisitScreen). */

@@ -3,6 +3,8 @@ import java.util.Properties
 // local.properties (on the PC only, never committed) holds the SDK path and, for AI charting:
 //   claude.apiKey=sk-ant-...
 //   claude.model=claude-sonnet-5-5     (optional; this is the default)
+// and, for Import from Epic (fhir.epic.com app registration, Non-Production Client ID):
+//   epic.clientId=...
 val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
@@ -29,11 +31,13 @@ android {
         // Android 11+: its built-in SQLite (3.28) supports the window function in v_weight_trend.
         minSdk = 30
         targetSdk = 35
-        versionCode = 44
-        versionName = "2.0-phase5.7.3"
+        versionCode = 51
+        versionName = "2.0-epic.7"
 
         // Built into the app for the prototype. Don't share the APK while it holds your key.
         buildConfigField("String", "CLAUDE_API_KEY", "\"${localProps.getProperty("claude.apiKey", "").trim()}\"")
+        buildConfigField("String", "EPIC_CLIENT_ID", "\"${localProps.getProperty("epic.clientId", "").trim()}\"")
+        buildConfigField("String", "EPIC_FHIR_BASE", "\"${localProps.getProperty("epic.fhirBase", "https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4").trim()}\"")
         buildConfigField("String", "CLAUDE_MODEL", "\"${localProps.getProperty("claude.model", "claude-sonnet-5-5").trim()}\"")
     }
 
@@ -85,4 +89,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    // Import from Epic: Epic's sign-in opens in a custom tab (a browser window owned by the app).
+    implementation("androidx.browser:browser:1.8.0")
 }
