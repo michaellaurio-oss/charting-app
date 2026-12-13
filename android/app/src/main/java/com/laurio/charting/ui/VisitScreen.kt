@@ -1163,6 +1163,7 @@ private fun SourceDot() {
 
 // ---------------- Physician tab ----------------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PhysicianTab(
     c: ChartData,
@@ -1323,7 +1324,8 @@ private fun PhysicianTab(
                             Pill("Needs: " + r.missing.joinToString(", "), WarnAmber, WarnAmberBg)
                         }
                         r.aiText?.let { Text("AI charted: $it", style = MaterialTheme.typography.bodySmall, color = Muted) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        // Wraps to a second line when the buttons don't fit (Use "...", Looks right, Edit, Undo edit, Remove).
+                        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             if (r.suggestion != null && c.isDraft) {
                                 TextButton(
                                     onClick = { removal { repo.useSuggestion(visitId, r) } },

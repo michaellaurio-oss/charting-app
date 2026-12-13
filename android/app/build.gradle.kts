@@ -29,8 +29,8 @@ android {
         // Android 11+: its built-in SQLite (3.28) supports the window function in v_weight_trend.
         minSdk = 30
         targetSdk = 35
-        versionCode = 43
-        versionName = "2.0-phase5.7.2"
+        versionCode = 44
+        versionName = "2.0-phase5.7.3"
 
         // Built into the app for the prototype. Don't share the APK while it holds your key.
         buildConfigField("String", "CLAUDE_API_KEY", "\"${localProps.getProperty("claude.apiKey", "").trim()}\"")
